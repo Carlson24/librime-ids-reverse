@@ -156,6 +156,23 @@ local function hybrid(components, codec)
   return I.search_hybrid(store, components, codec or full, 60, nil)
 end
 
+local function search(q, codec)
+  return I.search_components(store, q, 60, codec or full, nil)
+end
+
+local kouhao = search("kouhao")
+ok(#kouhao > 0, "I kouhao 非空")
+ok(contains(chars(kouhao), "號"), "I kouhao 包含 號")
+ok(utf8.char(store:cp_of_id(search("mumumu")[1])) == "森", "I mumumu 首选 森")
+ok(contains(chars(search("shuigong")), "江"), "I shuigong 包含 江")
+ok(contains(chars(search("bibi")), "比"), "I bibi 包含 比")
+ok(#search("m") > 0, "I 前缀 m 非空")
+ok(#search("sh") > 0, "I 前缀 sh 非空")
+ok(#search("木口") == 0, "I 模式不支持汉字部件输入")
+ok(#search("kzhc", flypy) > 0, "I flypy kzhc 非空")
+ok(#search("kouhao", flypy) == 0, "I flypy 严格拒绝全拼")
+ok(#search("kz", flypy) > 0, "I flypy 前缀 kz 非空")
+
 local bi_tokens = { store:find_token("匕"), store:find_token("匕") }
 local bi_exact = store:lookup_leaf_structure(bi_tokens)
 ok(contains(chars(bi_exact), "𫧇"), "结构索引 匕匕 包含 𫧇")

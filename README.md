@@ -5,16 +5,19 @@ librime 插件：**部件检字（IDS 模糊搜字）翻译器**，C++ 原生实
 另提供一份单文件 **Lua 5.5** 实现 `ids_reverse.lua`，功能与 C++ 版对等，
 直接复用同一份 `ids_data.bin` 和 `ids_reverse` 配置。两者二选一挂载。
 
+- **I 模式（部首拼音检字）**：`I` + 纯编码，例如 `Ikouhao`，按部首读音检索；
+  只接受 ASCII 编码串，不支持汉字部件输入。
 - **O 模式**：`O` + 拼音/自定义编码混合检字，使用逆波兰后缀表达式 `-` 减法、`+` 加法、`!` 排除，支持回车字母直出、IDS 结构上屏。
-- **输入编码**：使用 `ids_reverse/algebra` 中的 Rime 拼写代数（spelling algebra）规则；留空即全拼，填入规则即可支持双拼、简拼、模糊音等。
+- **输入编码**：两种模式共用 `ids_reverse/algebra` 中的 Rime 拼写代数（spelling algebra）规则；留空即全拼，填入规则即可支持双拼、简拼、模糊音等。
 
-> I 模式已移除；`search_*` 与 `hybrid_*` 配置不再读取，请统一改为
-> `prefix` / `tag` / `tips`。`I` 前缀不再被插件拦截。
+> 配置使用双组键：I 模式读 `search_prefix` / `search_tag` / `search_tips`，
+> O 模式读 `hybrid_prefix` / `hybrid_tag` / `hybrid_tips`。旧版顶层的
+> `prefix` / `tag` / `tips` 已不再读取。
 >
 > O 模式的部件代数只支持逆波兰后缀表达式。旧的中缀写法、括号分组、
 > `algebra_notation` 配置以及“可减部件”提示均已移除。
 
-C++ 版 O 模式为**插件自包含实现**，不需要 Lua，也不依赖任何外部输入法方案；
+C++ 版为**插件自包含实现**，不需要 Lua，也不依赖任何外部输入法方案；
 Lua 5.5 版见下文「Lua 5.5 版本」。
 
 ---
@@ -61,13 +64,13 @@ POST → COLD → VAR → ID2CP`。Section 5（ALTS）和 8（COMPSET）保留�
 
 | 组件 | 类型 | 用途 |
 |---|---|---|
-| `ids_reverse_processor` | processor | O 模式首次触发与按键处理 |
-| `ids_reverse_segmentor` | segmentor | O 模式动态分段 |
-| `ids_reverse_translator` | translator | O 模式混合检字与部件候选 |
-| `ids_reverse_filter` | filter | O 模式单字过滤与去重 |
+| `ids_reverse_processor` | processor | I / O 模式首次触发与按键处理 |
+| `ids_reverse_segmentor` | segmentor | I 模式整段打标签、O 模式动态分段 |
+| `ids_reverse_translator` | translator | I 模式部首拼音检字、O 模式混合检字与部件候选 |
+| `ids_reverse_filter` | filter | I 模式前缀抑制、O 模式单字过滤与去重 |
 
-O 模式使用配置命名空间 `ids_reverse`，由顶层的 `prefix`、`tag`、`tips`
-控制触发与提示。
+两种模式共用配置命名空间 `ids_reverse`，只有 `prefix` / `tag` / `tips`
+按 `search_` / `hybrid_` 前缀区分。
 
 ---
 
@@ -157,7 +160,8 @@ engine:
 lua5.5 plugins/ids-reverse/tests/test_ids_reverse.lua
 ```
 
-测试会覆盖数据加载、全拼/拼写代数、O 模式加减排除、异体字和多部件组合。
+测试会覆盖数据加载、全拼/拼写代数、I 模式部首拼音检字、O 模式加减排除、
+异体字和多部件组合。
 如果 `ids_data.bin` 不在默认位置，可作为参数传入：
 
 ```sh
@@ -174,17 +178,22 @@ lua5.5 plugins/ids-reverse/tests/bench_ids_reverse.lua
 
 | 场景 | 冷查询 | 缓存命中 |
 |---|---:|---:|
-| O 单部件 `木木` | ~1.4–2.7 ms | ~0.001 ms |
-| O 双部件 `木口` | ~9–10 ms | ~0.001 ms |
-| O 减法 `森木-` | ~1.4–2.6 ms | ~0.001 ms |
-| O 排除 `木木口!` | ~1.7–3.1 ms | ~0.001 ms |
-| 部件候选 `mu` | ~0.03–0.06 ms | ~0.03–0.06 ms |
+| I 单音节 `kou` | ~6.5 ms | ~0.001 ms |
+| I 双音节 `kouhao` | ~2.4 ms | ~0.001 ms |
+| I 三音节 `mumumu` | ~6.1 ms | ~0.001 ms |
+| I 前缀 `m` | ~13 ms | ~0.001 ms |
+| O 单部件 `木木` | ~1.2 ms | ~0.001 ms |
+| O 双部件 `木口` | ~3.8 ms | ~0.001 ms |
+| O 减法 `森木-` | ~1.0 ms | ~0.001 ms |
+| O 排除 `木木口!` | ~1.5 ms | ~0.001 ms |
+| 部件候选 `mu` | ~0.11 ms | ~0.002 ms |
 
-首次加载数据约 25–45 ms。首次构建拼写代数映射时，Lua 版约 100–200 ms
+首次加载数据约 25–50 ms。首次构建拼写代数映射时，Lua 版约 100–200 ms
 （取决于规则数量），C++ 版通常低于 5 ms；之后走 codec 与查询缓存。
 
-同机 C++ 版冷查询大致为：O 单部件约 0.02 ms。Lua 版冷查询约为 C++ 的
-10–50 倍，但 O 模式通常在 3 ms 内，结果缓存命中后低于 0.001 ms。
+同机 C++ 版冷查询明显更快（单字/单音节目标 < 0.1 ms，多部件 < 1 ms）。
+Lua 版冷查询约为 C++ 的 10–50 倍；I 模式前缀码需要展开所有匹配读音，
+是当前 Lua 版最慢的路径。
 
 ---
 
@@ -231,9 +240,13 @@ ids_reverse:
   variant_replace_key: "Shift+V" # 用选中异体字替换 preedit 原字
   # disabled_blocks: [扩A, 扩展B]
 
-  prefix: "O"
-  tag: ids_reverse_hybrid
-  tips: "〔汉字部件检字〕"
+  search_prefix: "I"
+  search_tag: ids_reverse_search
+  search_tips: "〔部首拼音检字〕"
+
+  hybrid_prefix: "O"
+  hybrid_tag: ids_reverse_hybrid
+  hybrid_tips: "〔汉字部件检字〕"
 ```
 
 ---
@@ -258,9 +271,12 @@ ids_reverse:
 `ids_data.bin` 的无调全拼音节表上，得到「输入码 → 标准拼音」映射，再进行
 切分和查询。因此：
 
-- 不配置 `algebra` 时，输入码就是全拼，`Omukou` 等可直接使用。
+- 不配置 `algebra` 时，输入码就是全拼，`Ikouhao`、`Omukou` 等可直接使用。
 - 配置双拼规则后，严格按规则解码；规则没有保留的全拼不再自动接受。
-  例如 flypy 规则下输入 `Okz` 得到 `kou`，但 `Okou` 不会被当成 `kou`。
+  例如 flypy 规则下输入 `Ikzhc` 得到 `kou` + `hao`，但 `Ikouhao` 不会命中；
+  O 模式同理，`Okz` 对应 `kou`，`Okou` 不再有效。
+- I 模式的切分、完整编码归一和前缀码展开共用同一套 codec，因此双拼、简拼、
+  模糊音规则对两种模式完全一致。
 - 简拼、模糊音等通过 `abbrev` / `fuzz` / `derive` 规则启用。
 - `ids_custom.txt` 中新增的拼音请写成无调形式（如 `木 mu`）。
 
@@ -273,6 +289,23 @@ ids_reverse:
 | `unicode` | `⿰鼠吾` |
 | `bracket` | `[左右]鼠吾` |
 | `plain` | `鼠吾` |
+
+---
+
+## I 模式（部首拼音检字）
+
+- `I` + 纯编码，例如 `Ikouhao`、`Imumumu`、`Ishuigong`。
+- 只接受 ASCII 编码串（字母及 `'` / `.` / `_` / `/` / 空白分隔符）；
+  **不支持** `I木口` 这类汉字部件输入，出现非 ASCII 字符时直接返回空结果。
+- 查询按**部首读音**匹配：`Ikouhao` 会被切分为 `kou` + `hao`，检索同时包含
+  「读音为 `kou` 的部件」和「读音为 `hao` 的部件」的字。
+- 支持重复读音计数：`Imumumu` 检索包含三个 `mu` 类部件的字（首选 `森`）。
+- 支持前缀码：`Im` 展开所有读音以 `m` 开头的部件；`Ish` 同理。
+- 与 O 模式共用 `ids_reverse/algebra`：全拼下直接写 `Ikouhao`；flypy 下写
+  `Ikzhc`，而 `Ikouhao` 会被严格拒绝。
+- 单独的 `I` 只显示提示候选，由 filter 清空其他翻译器的候选。
+- 使用 `search_prefix`、`search_tag`、`search_tips`。
+- 检索结果按原始字形命中、结构分、字频排序，与 O 模式一致。
 
 ---
 
@@ -336,7 +369,7 @@ ids_reverse:
   得到 `葵` 后按 `/`，再选 `𦷡` 并替换，preedit 变为 `O艹癸𦷡`。替换后异体字会
   作为当前结果/部件存在：按空格直接上屏；继续输入运算符时，会以该异体字为
   部件继续运算，例如 `O葵/` 替换后输入 `亻-`。
-- 使用 `prefix`、`tag`、`tips`。
+- 使用 `hybrid_prefix`、`hybrid_tag`、`hybrid_tips`。
 - **原始字形优先**：候选 `LEAVES` 中保留的原始字形与查询部件精确匹配时优先显示，
   例如 `O纟目少` 首选 `缈`，`O龙` 优先含 `龙` 的字而不是 `龍`。原始字形命中相同
   时再按结构分、字频兜底。
@@ -395,12 +428,15 @@ patch:
     ids_format: unicode
     variant_trigger: "/"
     variant_replace_key: "Shift+V"
-    prefix: "O"
-    tag: ids_reverse_hybrid
-    tips: "〔汉字部件检字〕"
+    search_prefix: "I"
+    search_tag: ids_reverse_search
+    search_tips: "〔部首拼音检字〕"
+    hybrid_prefix: "O"
+    hybrid_tag: ids_reverse_hybrid
+    hybrid_tips: "〔汉字部件检字〕"
 ```
 
-O 模式不再依赖 `recognizer/patterns/ids_reverse` 和 `matcher`。
+I 模式和 O 模式都不再依赖 `recognizer/patterns/ids_reverse` 和 `matcher`。
 现有方案中的 `matcher`/`recognizer` 可以保留，用于其他规则。
 
 或者直接使用 `examples/ids_reverse.schema.yaml` 作为独立检字方案。
@@ -559,7 +595,19 @@ build/plugins/ids-reverse/ids_reverse_data_gen --source plugins/ids-reverse/data
 ## 验证
 
 以下示例假定 `ids_reverse/algebra` 留空（全拼）。若配置了双拼等规则，请按
-规则对应的编码验证，例如 flypy 下 `Okz` 对应全拼的 `Okou`。
+规则对应的编码验证，例如 flypy 下 I 模式 `Ikzhc` 对应 `Ikouhao`，O 模式
+`Okz` 对应 `Okou`。
+
+I 模式（部首拼音检字）：
+
+- `Ikouhao` → 包含读音 `kou` 与 `hao` 的部件，首选 `號`
+- `Imumumu` → 包含三个 `mu` 类部件，首选 `森`
+- `Ishuigong` → 包含 `shui` 与 `gong` 类部件，如 `江`
+- `Ibibi` → 包含两个 `bi` 类部件，结果含 `比`
+- `Im` → 前缀码，展开所有读音以 `m` 开头的部件
+- `Ish` → 前缀码，展开所有读音以 `sh` 开头的部件
+- `I木口` → 无结果（I 模式不支持汉字部件输入）
+- flypy：`Ikzhc`（等价于全拼 `Ikouhao`）；`Ikouhao` 在 flypy 下无结果
 
 O 模式：
 

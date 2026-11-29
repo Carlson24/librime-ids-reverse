@@ -2130,7 +2130,7 @@ local function literal_hits(store, id, q_counts, cache)
   return hits
 end
 
-local function keys_for_term(store, term, count)
+local function keys_for_term(store, term, count, codec, allow_prefix)
   local keys = {}
   local function add_token(t)
     local e = store:find_key_by_token(t, count)
@@ -2149,17 +2149,36 @@ local function keys_for_term(store, term, count)
   end
   local rt = store:resolve_term(term)
   if rt ~= nil then add_token(rt) end
+  if #keys > 0 or not allow_prefix or not codec
+     or not is_ascii_alpha_only(term) then
+    return keys
+  end
+  -- I 模式前缀码：term 是编码前缀时，展开为所有读音以它开头的部件 token。
+  local expanded = {}
+  local pinyins = codec:decode_prefix(ascii_lower(term))
+  for _, pinyin in ipairs(pinyins) do
+    local tokens = store.py_map[pinyin]
+    if tokens then
+      for _, token in ipairs(tokens) do
+        if not expanded[token] then
+          expanded[token] = true
+          add_token(token)
+        end
+      end
+    end
+  end
   return keys
 end
 
-local function intersect_postings(store, terms, counts)
+local function intersect_postings(store, terms, counts, codec, allow_prefix)
   if #terms == 0 then return {} end
   local term_keys = {}
   local seed_index, seed_size = 1, math.maxinteger
   for i, term in ipairs(terms) do
     local tk = { entries = {}, total = 0 }
     local seen_keys = {}
-    for _, e in ipairs(keys_for_term(store, term, counts[i])) do
+    for _, e in ipairs(keys_for_term(store, term, counts[i], codec,
+                                     allow_prefix)) do
       if not seen_keys[e] then
         seen_keys[e] = true
         if e and e.full_cnt > 0 then
@@ -2782,7 +2801,7 @@ local function pure_subtraction_results(store, components)
   return results
 end
 
-local function build_exclude_entries(store, excludes)
+local function build_exclude_entries(store, excludes, codec)
   local out = { postings = {}, self_ids = {} }
   local seen_keys, seen_ids = {}, {}
   local function add_id(id)
@@ -2797,7 +2816,7 @@ local function build_exclude_entries(store, excludes)
     if cp ~= 0 then add_id(store:id_of_cp(cp)) end
   end
   for _, term in ipairs(excludes) do
-    for _, e in ipairs(keys_for_term(store, term, 1)) do
+    for _, e in ipairs(keys_for_term(store, term, 1, codec, false)) do
       if not seen_keys[e] then
         seen_keys[e] = true
         out.postings[#out.postings + 1] = e
@@ -2871,7 +2890,8 @@ local function lookup_exact_structure(store, normalized, disabled_blocks)
 end
 
 local function search_by_leaves(store, leaves, codec, max_results,
-                                disabled_blocks, exclude_entries)
+                                disabled_blocks, exclude_entries,
+                                allow_prefix)
   local normalized = {}
   for _, raw in ipairs(leaves) do
     local n = normalize_component(store, raw, codec)
@@ -2897,7 +2917,8 @@ local function search_by_leaves(store, leaves, codec, max_results,
 
   local cands
   if #order == 1 then
-    local entries = keys_for_term(store, order[1], counts[1])
+    local entries = keys_for_term(store, order[1], counts[1], codec,
+                                  allow_prefix)
     if #entries == 1 then
       cands = store:head_ids(entries[1])
     else
@@ -2910,7 +2931,7 @@ local function search_by_leaves(store, leaves, codec, max_results,
       end
     end
   else
-    cands = intersect_postings(store, order, counts)
+    cands = intersect_postings(store, order, counts, codec, allow_prefix)
   end
 
   if disabled_blocks then
@@ -2953,6 +2974,29 @@ local function search_by_leaves(store, leaves, codec, max_results,
   return cands
 end
 
+-- I 模式（部首拼音检字）：只接受 ASCII 编码串；汉字部件输入返回空。
+local function search_components(store, query, max_results, codec,
+                                 disabled_blocks)
+  if query == "" then return {} end
+  local lower = ascii_lower(query)
+  for i = 1, #lower do
+    if lower:byte(i) >= 0x80 then return {} end
+  end
+  local cache_key = "S\1" .. lower .. ":" .. codec.id .. ":"
+                    .. max_results .. disabled_cache_key(disabled_blocks)
+  local hit = cache_get(hybrid_cache, cache_key)
+  if hit then return hit end
+  local leaves = codec:segment(lower)
+  if #leaves == 0 then
+    cache_put(hybrid_cache, cache_key, {}, 256)
+    return {}
+  end
+  local results = search_by_leaves(store, leaves, codec, max_results,
+                                   disabled_blocks, nil, true)
+  cache_put(hybrid_cache, cache_key, results, 256)
+  return results
+end
+
 local function search_hybrid(store, components, codec, max_results,
                              disabled_blocks)
   if #components == 0 then return {} end
@@ -2968,7 +3012,7 @@ local function search_hybrid(store, components, codec, max_results,
     return empty
   end
 
-  local exclude_entries = build_exclude_entries(store, excludes)
+  local exclude_entries = build_exclude_entries(store, excludes, codec)
 
   if pure_sub and has_sub and #current > 0 then
     local results = pure_subtraction_results(store, current)
@@ -3150,9 +3194,10 @@ end
 
 local function default_config()
   return {
-    prefix = "O",
-    tag = "ids_reverse_hybrid",
-    tips = "〔汉字部件检字〕",
+    search = { prefix = "I", tag = "ids_reverse_search",
+               tips = "〔部首拼音检字〕" },
+    hybrid = { prefix = "O", tag = "ids_reverse_hybrid",
+               tips = "〔汉字部件检字〕" },
     data_path = "ids_data.bin",
     custom_path = "",
     algebra = {},
@@ -3211,9 +3256,16 @@ local function load_config(env)
     return dst
   end
 
-  cfg.prefix = get_s("prefix", cfg.prefix)
-  cfg.tag = get_s("tag", cfg.tag)
-  cfg.tips = get_s("tips", cfg.tips)
+  cfg.search.prefix = get_s("search_prefix", cfg.search.prefix)
+  cfg.search.tag = get_s("search_tag", cfg.search.tag)
+  cfg.search.tips = get_s("search_tips", cfg.search.tips)
+  cfg.hybrid.prefix = get_s("hybrid_prefix", cfg.hybrid.prefix)
+  cfg.hybrid.tag = get_s("hybrid_tag", cfg.hybrid.tag)
+  cfg.hybrid.tips = get_s("hybrid_tips", cfg.hybrid.tips)
+  if cfg.search.prefix == cfg.hybrid.prefix then
+    log_error("ids_reverse: search_prefix 与 hybrid_prefix 相同（'"
+              .. cfg.search.prefix .. "'），search 模式优先")
+  end
   cfg.data_path = get_s("data_file", cfg.data_path)
   cfg.custom_path = get_s("custom_file", cfg.custom_path)
   cfg.algebra = get_algebra(conf, ns)
@@ -3328,7 +3380,7 @@ local function retag_last_segment(ctx, env)
   end
   if not ctx.composition:empty() then
     local sep = ctx.composition:back()
-    sep.tags = Set({ env.config.tag, RESULT_SEGMENT_TAG })
+    sep.tags = Set({ env.config.hybrid.tag, RESULT_SEGMENT_TAG })
     sep.status = "kVoid"
   end
   ctx.input = ctx.input
@@ -3405,7 +3457,7 @@ end
 -- 把后缀运算符作为一个独立状态层追加到输入末尾。
 local function rpn_append(ctx, env, st, op)
   if not ctx.composition:empty()
-     and ctx.composition:back():has_tag(env.config.tag) then
+     and ctx.composition:back():has_tag(env.config.hybrid.tag) then
     ctx:clear_non_confirmed_composition()
   end
   st.components[#st.components + 1] = op
@@ -3435,7 +3487,7 @@ end
 
 local function handle_ids_hotkey(key_event, ctx, env)
   if ctx.composition:empty() then return false end
-  if not is_reverse_active(ctx, env.config.prefix) then return false end
+  if not is_reverse_active(ctx, env.config.hybrid.prefix) then return false end
   local code = key_event.keycode
   local ctrl, alt, shift = key_event:ctrl(), key_event:alt(), key_event:shift()
   local is_return = code == 0xFF0D or code == 0xFF8D
@@ -3494,13 +3546,13 @@ local function matches_variant_replace_key(key_event, env)
 end
 
 local function try_replace_variant(ctx, env)
-  if not ctx or not is_reverse_active(ctx, env.config.prefix) then
+  if not ctx or not is_reverse_active(ctx, env.config.hybrid.prefix) then
     return false
   end
   if ctx:get_property(VARIANTS_PROPERTY) == "" then return false end
   if not ctx:has_menu() or ctx.composition:empty() then return false end
 
-  local st = read_hybrid_state(ctx, env.config.prefix)
+  local st = read_hybrid_state(ctx, env.config.hybrid.prefix)
   local trigger = env.config.variant_trigger
   if not ends_with(st.pending, trigger) then return false end
 
@@ -3526,14 +3578,14 @@ local function try_replace_variant(ctx, env)
     expression = expression .. component
     save_hybrid_state(ctx, {}, {})
     ctx:clear()
-    ctx.input = env.config.prefix .. expression
+    ctx.input = env.config.hybrid.prefix .. expression
   else
     local components = {}
     for _, c in ipairs(st.components) do components[#components + 1] = c end
     components[#components + 1] = component
     local codes = {}
     for _, c in ipairs(components) do codes[#codes + 1] = c end
-    local input = env.config.prefix
+    local input = env.config.hybrid.prefix
     for _, code in ipairs(codes) do input = input .. code .. "'" end
     save_hybrid_state(ctx, components, codes)
     ctx:clear()
@@ -3543,7 +3595,7 @@ local function try_replace_variant(ctx, env)
 end
 
 local function on_select(ctx, env)
-  if not is_reverse_active(ctx, env.config.prefix) then return end
+  if not is_reverse_active(ctx, env.config.hybrid.prefix) then return end
   local seg = selected_segment(ctx)
   if not seg then return end
   local cand = prepare_selected_candidate(seg)
@@ -3567,7 +3619,7 @@ local function on_select(ctx, env)
     return
   end
 
-  local st = read_hybrid_state(ctx, env.config.prefix)
+  local st = read_hybrid_state(ctx, env.config.hybrid.prefix)
 
   local tail = ""
   if cand._end > 0 and cand._end < #ctx.input then
@@ -3585,9 +3637,9 @@ local function on_select(ctx, env)
 end
 
 local function on_update(ctx, env)
-  if not is_reverse_active(ctx, env.config.prefix) then return end
+  if not is_reverse_active(ctx, env.config.hybrid.prefix) then return end
   if not ctx.composition:empty() then
-    ctx.composition:back().prompt = env.config.tips
+    ctx.composition:back().prompt = env.config.hybrid.tips
   end
 end
 
@@ -3616,13 +3668,17 @@ local function processor_func(key_event, env)
   local ctx = env.engine.context
   if not ctx then return 2 end
 
-  if not is_reverse_active(ctx, env.config.prefix) then
+  if not is_reverse_active(ctx, env.config.hybrid.prefix) then
     if not ctx:get_option("ascii_mode") and not ctx:is_composing() then
       local ctrl, alt = key_event:ctrl(), key_event:alt()
       if not ctrl and not alt then
         local repr = key_event:repr()
-        if repr == env.config.prefix then
-          ctx:push_input(env.config.prefix)
+        if repr == env.config.search.prefix then
+          ctx:push_input(env.config.search.prefix)
+          return 1
+        end
+        if repr == env.config.hybrid.prefix then
+          ctx:push_input(env.config.hybrid.prefix)
           enter_o_mode(ctx)
           return 1
         end
@@ -3648,9 +3704,9 @@ local function processor_func(key_event, env)
   end
 
   if code == 0xFF0D or code == 0xFF8D or repr == "Return" then
-    local st = read_hybrid_state(ctx, env.config.prefix)
+    local st = read_hybrid_state(ctx, env.config.hybrid.prefix)
     if #st.components == 0 and st.pending == "" then
-      env.engine:commit_text(env.config.prefix)
+      env.engine:commit_text(env.config.hybrid.prefix)
       leave_o_mode(ctx)
       ctx:clear()
       return 1
@@ -3689,7 +3745,7 @@ local function processor_func(key_event, env)
 
   if code == 0xFF08 or repr == "BackSpace" then
     ctx:set_property(VARIANTS_RESULT_PROPERTY, "")
-    local st = read_hybrid_state(ctx, env.config.prefix)
+    local st = read_hybrid_state(ctx, env.config.hybrid.prefix)
     if st.pending ~= "" then
       local pending_chars = utf8_length(st.pending)
       local pending_bytes = last_utf8_char_bytes(st.pending)
@@ -3781,7 +3837,7 @@ local function processor_func(key_event, env)
     end
     local base = is_result and genuine and genuine.text or cand.text
     if is_result then
-      local st = read_hybrid_state(ctx, env.config.prefix)
+      local st = read_hybrid_state(ctx, env.config.hybrid.prefix)
       if st.pending == "" and #st.components == 1
          and utf8_length(st.components[1]) == 1
          and st.components[1] ~= base and not has_variants(base) then
@@ -3789,7 +3845,7 @@ local function processor_func(key_event, env)
         ctx:set_property(VARIANTS_PROPERTY, component)
         save_hybrid_state(ctx, {}, {})
         ctx:clear()
-        ctx.input = env.config.prefix .. component
+        ctx.input = env.config.hybrid.prefix .. component
                     .. env.config.variant_trigger
         return 1
       end
@@ -3806,7 +3862,7 @@ local function processor_func(key_event, env)
   if is_letter or is_minus or is_plus or is_exclude then
     local variant_result = ctx:get_property(VARIANTS_RESULT_PROPERTY)
     if variant_result ~= "" then
-      local st = read_hybrid_state(ctx, env.config.prefix)
+      local st = read_hybrid_state(ctx, env.config.hybrid.prefix)
       local already_component = #st.components > 0
                                 and st.components[#st.components] == variant_result
       ctx:set_property(VARIANTS_RESULT_PROPERTY, "")
@@ -3816,12 +3872,12 @@ local function processor_func(key_event, env)
         if display == "" then display = variant_result end
         save_hybrid_state(ctx, { variant_result }, { display })
         ctx:clear()
-        ctx.input = env.config.prefix .. display .. "'"
+        ctx.input = env.config.hybrid.prefix .. display .. "'"
       end
     end
 
     if is_minus or is_plus or is_exclude then
-      local st = read_hybrid_state(ctx, env.config.prefix)
+      local st = read_hybrid_state(ctx, env.config.hybrid.prefix)
       if st.pending == "" then
         local op = is_minus and "-" or (is_plus and "+" or "!")
         if #st.components > 0 and rpn_can_apply(st.components, op) then
@@ -3839,7 +3895,7 @@ local function processor_func(key_event, env)
     if ch:match("^[A-Z]$") then ch = ascii_lower(ch) end
     if ctx.caret_pos ~= #ctx.input then ctx.caret_pos = #ctx.input end
     if not ctx.composition:empty()
-       and ctx.composition:back():has_tag(env.config.tag) then
+       and ctx.composition:back():has_tag(env.config.hybrid.tag) then
       ctx:clear_non_confirmed_composition()
     end
     ctx:set_property(VARIANTS_PROPERTY, "")
@@ -3864,10 +3920,23 @@ local function segmentor_func(segmentation, env)
   local input = segmentation.input
   local start = segmentation:get_current_start_position()
 
-  if not is_reverse_active(ctx, env.config.prefix) then return true end
+  -- I 模式：整段输入打标签，交给 translator 直接检索。
+  if start == 0 and (not ctx or not ctx:get_option("ascii_mode"))
+     and starts_with(input, env.config.search.prefix) then
+    local seg = Segment(0, #input)
+    seg.tags = Set({ env.config.search.tag })
+    seg.prompt = env.config.search.tips
+    if not segmentation:add_segment(seg) then return true end
+    if not segmentation:empty() then
+      segmentation:back().prompt = env.config.search.tips
+    end
+    return false
+  end
+
+  if not is_reverse_active(ctx, env.config.hybrid.prefix) then return true end
   if start >= #input then return false end
 
-  local prefix_end = (start == 0) and #env.config.prefix or start + 1
+  local prefix_end = (start == 0) and #env.config.hybrid.prefix or start + 1
   local is_prefix = (start == 0)
                     or (start < #input and input:sub(start + 1, start + 1) == "'")
 
@@ -3879,9 +3948,9 @@ local function segmentor_func(segmentation, env)
   elseif is_prefix then
     seg = Segment(start, #input)
     if start == 0 then
-      seg.tags = Set({ env.config.tag })
+      seg.tags = Set({ env.config.hybrid.tag })
     else
-      seg.tags = Set({ env.config.tag, RESULT_SEGMENT_TAG })
+      seg.tags = Set({ env.config.hybrid.tag, RESULT_SEGMENT_TAG })
     end
   else
     local next_quote = input:find("'", start + 2, true)
@@ -3895,7 +3964,7 @@ local function segmentor_func(segmentation, env)
         seg.tags = Set({ "confirmed_component" })
       elseif start + 1 == #input then
         seg = Segment(start, #input)
-        seg.tags = Set({ env.config.tag, RESULT_SEGMENT_TAG })
+        seg.tags = Set({ env.config.hybrid.tag, RESULT_SEGMENT_TAG })
       else
         seg = Segment(start, start + 1)
         seg.status = "kConfirmed"
@@ -3918,7 +3987,7 @@ local function segmentor_func(segmentation, env)
       end
     end
   end
-  seg.prompt = env.config.tips
+  seg.prompt = env.config.hybrid.tips
   segmentation:add_segment(seg)
   return false
 end
@@ -3941,6 +4010,48 @@ local function show_options(config, ctx)
   return show_pinyin, show_ids, show_unicode, show_block
 end
 
+local function build_search_candidates(store, results, preedit, start_pos,
+                                       end_pos, config, ctx)
+  local show_pinyin, show_ids, show_unicode, show_block =
+      show_options(config, ctx)
+  for _, id in ipairs(results) do
+    local comment = build_comment(store, id, show_pinyin, show_ids,
+                                  show_unicode, show_block, config.ids_format)
+    local ch = cp_to_utf8(store:cp_of_id(id))
+    local cand = Candidate("ids_reverse", start_pos, end_pos, ch, comment)
+    cand.preedit = preedit
+    cand.quality = 100.0
+    yield(cand)
+  end
+end
+
+local function query_search(input, segment, env)
+  local start_pos, end_pos = segment.start, segment._end
+  local query_raw = input
+  local prefix = env.config.search.prefix
+  if prefix ~= "" then
+    if not starts_with(input, prefix) then return end
+    query_raw = input:sub(#prefix + 1)
+  end
+  if query_raw == "" then
+    local cand = Candidate("ids_reverse", start_pos, end_pos, "",
+                           env.config.search.tips)
+    cand.preedit = input .. " " .. env.config.search.tips
+    cand.quality = 100.0
+    yield(cand)
+    return
+  end
+  local store = ensure_store(env.config)
+  if not store then return end
+  local codec = get_codec(store, env.config)
+  local disabled = env.config.disabled_blocks_enabled
+                   and env.config.disabled_blocks or nil
+  local results = search_components(store, query_raw, env.config.max_results,
+                                    codec, disabled)
+  if #results == 0 then return end
+  build_search_candidates(store, results, prefix == "" and "" or input,
+                          start_pos, end_pos, env.config, env.engine.context)
+end
 
 local function build_result_candidates(store, results, segment, pending,
                                        config, ctx)
@@ -4146,14 +4257,14 @@ end
 
 local function query_hybrid(segment, env)
   local ctx = env.engine.context
-  if not ctx or not is_reverse_active(ctx, env.config.prefix) then return end
-  local has_hybrid = segment:has_tag(env.config.tag)
+  if not ctx or not is_reverse_active(ctx, env.config.hybrid.prefix) then return end
+  local has_hybrid = segment:has_tag(env.config.hybrid.tag)
   local has_component = segment:has_tag("hanzi_component")
   if not has_hybrid and not has_component then return end
   local store = ensure_store(env.config)
   if not store then return end
 
-  local st = read_hybrid_state(ctx, env.config.prefix)
+  local st = read_hybrid_state(ctx, env.config.hybrid.prefix)
   local pending = st.pending
   local variant_pending = ends_with(pending, env.config.variant_trigger)
   local variant_result = ctx:get_property(VARIANTS_RESULT_PROPERTY)
@@ -4246,7 +4357,11 @@ local function translator_init(env)
 end
 
 local function translator_func(input, segment, env)
-  query_hybrid(segment, env)
+  if segment:has_tag(env.config.search.tag) then
+    query_search(input, segment, env)
+  else
+    query_hybrid(segment, env)
+  end
 end
 
 -- ---------------------------------------------------------------------------
@@ -4264,7 +4379,9 @@ local function filter_func(input, env)
     return
   end
 
-  if not is_reverse_active(ctx, env.config.prefix) then
+  if ctx.input == env.config.search.prefix then return end
+
+  if not is_reverse_active(ctx, env.config.hybrid.prefix) then
     for cand in input:iter() do yield(cand) end
     return
   end
@@ -4308,7 +4425,8 @@ local function filter_applies_to_segment(seg, env)
   local ctx = env.engine.context
   if not ctx or ctx:get_option("ascii_mode") then return false end
   local inp = ctx.input or ""
-  return starts_with(inp, env.config.prefix)
+  return starts_with(inp, env.config.search.prefix)
+      or starts_with(inp, env.config.hybrid.prefix)
 end
 
 M.processor = { init = processor_init, func = processor_func, fini = processor_fini }
@@ -4324,6 +4442,7 @@ M.filter = {
 M._internal = {
   Store = Store,
   store = function() return store_instance end,
+  search_components = search_components,
   search_hybrid = search_hybrid,
   get_component_candidates = get_component_candidates,
   get_pinyin_candidates = get_pinyin_candidates,

@@ -18,6 +18,15 @@ class InputCodec;
 // 不应继续拆分的原子部件集合，数据生成器与运行时共用。
 const rime::hash_set<std::string>& AtomicComponents();
 
+// I 模式（部首拼音检字）：把纯 ASCII 编码串切分为拼音音节后，按部首读音检索。
+// 非 ASCII 输入（例如汉字部件）不在此模式支持范围内，直接返回空。
+std::vector<uint32_t> SearchComponents(
+    IdsStore& store,
+    const std::string& query,
+    const InputCodec& codec,
+    size_t max_results,
+    const rime::hash_set<int>* disabled_blocks);
+
 // components 为已选部件文本与后缀运算符层（"+" / "-" / "!"），按输入顺序排列。
 // 表达式始终按逆波兰后缀求值。
 std::vector<uint32_t> SearchHybrid(IdsStore& store,

@@ -18,7 +18,7 @@
 
 namespace ids_reverse {
 
-// 处理 O 模式（部件/拼音/输入码混合检字）的按键。
+// 同时处理 I 模式（部首拼音检字）与 O 模式（部件/拼音/输入码混合检字）的按键。
 class IdsReverseProcessor : public rime::Processor {
  public:
   explicit IdsReverseProcessor(const rime::Ticket& ticket);
@@ -50,7 +50,7 @@ class IdsReverseProcessor : public rime::Processor {
   bool has_variant_replace_key_ = false;
 };
 
-// O 模式动态分段。
+// I 模式整段打标签；O 模式动态分段。
 class IdsReverseSegmentor : public rime::Segmentor {
  public:
   explicit IdsReverseSegmentor(const rime::Ticket& ticket);
@@ -60,16 +60,18 @@ class IdsReverseSegmentor : public rime::Segmentor {
   ReverseConfig config_;
 };
 
-// O 模式做单字过滤与去重。
+// I 模式仅前缀不产生候选；O 模式做单字过滤与去重。
 class IdsReverseFilter : public rime::Filter {
  public:
   explicit IdsReverseFilter(const rime::Ticket& ticket);
 
+  bool AppliesToSegment(rime::Segment* segment) override;
   rime::an<rime::Translation> Apply(rime::an<rime::Translation> translation,
                                     rime::CandidateList* candidates) override;
 
  private:
   ReverseConfig config_;
+  bool suppress_ = false;
 };
 
 }  // namespace ids_reverse

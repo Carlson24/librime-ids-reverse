@@ -338,6 +338,83 @@ bool IdsReverseTranslator::EnsureLoaded() {
   return true;
 }
 
+std::vector<uint32_t> IdsReverseTranslator::Search(const std::string& query_raw,
+                                                   const InputCodec& codec) {
+  IdsStore& store = IdsStore::Instance();
+  const hash_set<int>* disabled =
+      config_.disabled_blocks_enabled ? &config_.disabled_blocks : nullptr;
+  return SearchComponents(store, query_raw, codec, config_.max_results,
+                          disabled);
+}
+
+rime::an<rime::Translation> IdsReverseTranslator::BuildSearchCandidates(
+    const std::vector<uint32_t>& results,
+    const std::string& preedit,
+    size_t start_pos,
+    size_t end_pos) {
+  IdsStore& store = IdsStore::Instance();
+  bool show_pinyin = config_.show_pinyin;
+  bool show_ids = config_.show_ids;
+  bool show_unicode = config_.show_unicode;
+  bool show_block = config_.show_block;
+  if (engine_ && engine_->context()) {
+    rime::Context* ctx = engine_->context();
+    if (config_.has_sw_pinyin)
+      show_pinyin = ctx->get_option("show_pinyin");
+    if (config_.has_sw_ids)
+      show_ids = ctx->get_option("show_ids");
+    if (config_.has_sw_unicode)
+      show_unicode = ctx->get_option("show_unicode");
+    if (config_.has_sw_block)
+      show_block = ctx->get_option("show_block");
+  }
+  auto translation = rime::New<rime::FifoTranslation>();
+  for (uint32_t id : results) {
+    std::string comment =
+        BuildComment(store, id, show_pinyin, show_ids, show_unicode, show_block,
+                     config_.ids_format);
+    std::string ch = CpToUtf8(store.CpOfId(id));
+    auto cand = rime::New<rime::SimpleCandidate>("ids_reverse", start_pos,
+                                                 end_pos, ch, comment, preedit);
+    cand->set_quality(100.0);
+    translation->Append(cand);
+  }
+  return translation;
+}
+
+rime::an<rime::Translation> IdsReverseTranslator::QuerySearch(
+    const std::string& input,
+    const rime::Segment& segment) {
+  size_t start_pos = segment.start;
+  size_t end_pos = segment.end;
+  std::string query_raw = input;
+  const std::string& prefix = config_.search.prefix;
+
+  if (!prefix.empty()) {
+    if (input.compare(0, prefix.size(), prefix) != 0)
+      return nullptr;
+    query_raw = input.substr(prefix.size());
+  }
+
+  if (query_raw.empty()) {
+    auto cand = rime::New<rime::SimpleCandidate>(
+        "ids_reverse", start_pos, end_pos, "", config_.search.tips,
+        input + " " + config_.search.tips);
+    auto translation = rime::New<rime::FifoTranslation>();
+    translation->Append(cand);
+    return translation;
+  }
+
+  if (!EnsureLoaded())
+    return nullptr;
+
+  std::vector<uint32_t> results = Search(query_raw, Codec());
+  if (results.empty())
+    return nullptr;
+  return BuildSearchCandidates(results, prefix.empty() ? std::string() : input,
+                               start_pos, end_pos);
+}
+
 void IdsReverseTranslator::BuildResultCandidates(
     IdsStore& store,
     const std::vector<uint32_t>& results,
@@ -561,9 +638,9 @@ void IdsReverseTranslator::BuildVariantCandidates(
 rime::an<rime::Translation> IdsReverseTranslator::QueryHybrid(
     const rime::Segment& segment) {
   rime::Context* ctx = engine_ ? engine_->context() : nullptr;
-  if (!ctx || !IsReverseActive(ctx, config_.prefix))
+  if (!ctx || !IsReverseActive(ctx, config_.hybrid.prefix))
     return nullptr;
-  bool has_mode = segment.HasTag(config_.tag);
+  bool has_mode = segment.HasTag(config_.hybrid.tag);
   bool has_component = segment.HasTag("hanzi_component");
   if (!has_mode && !has_component)
     return nullptr;
@@ -571,7 +648,7 @@ rime::an<rime::Translation> IdsReverseTranslator::QueryHybrid(
     return nullptr;
 
   IdsStore& store = IdsStore::Instance();
-  HybridState st = ReadHybridState(ctx, config_.prefix);
+  HybridState st = ReadHybridState(ctx, config_.hybrid.prefix);
   auto translation = rime::New<rime::FifoTranslation>();
   const std::string& pending = st.pending;
   bool variant_pending = EndsWith(pending, config_.variant_trigger);
@@ -683,7 +760,8 @@ rime::an<rime::Translation> IdsReverseTranslator::QueryHybrid(
 rime::an<rime::Translation> IdsReverseTranslator::Query(
     const std::string& input,
     const rime::Segment& segment) {
-  (void)input;
+  if (segment.HasTag(config_.search.tag))
+    return QuerySearch(input, segment);
   return QueryHybrid(segment);
 }
 

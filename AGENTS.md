@@ -1,8 +1,11 @@
 # AGENTS.md — rime-ids-reverse
 
 Librime plugin providing **IDS component search** (部件检字). It answers
-queries such as `O木木` and `O森木-氵+` from a single memory-mapped
-`ids_data.bin` file.
+queries such as `Ikouhao`, `O木木`, and `O森木-氵+` from a single
+memory-mapped `ids_data.bin` file.
+
+I mode (部首拼音检字) accepts only ASCII code strings (`Ikouhao`); O mode
+accepts component characters and postfix algebra.
 
 There are two interchangeable implementations of the same behavior:
 
@@ -26,8 +29,8 @@ Chinese; preserve that.
 | `src/ids_text.{h,cc}` | UTF-8/IDS helpers, `FormatIds`, block names, candidate comments. |
 | `src/ids_reverse_composer.{h,cc}` | `IdsReverseProcessor`, `IdsReverseSegmentor`, `IdsReverseFilter`; all key handling. |
 | `src/ids_reverse_input.{h,cc}` | `InputCodec`: apply `ids_reverse/algebra` to the toneless pinyin syllabary, segment input codes, exact/prefix lookup. |
-| `src/ids_reverse_translator.{h,cc}` | Translator, O-mode candidate construction. |
-| `src/ids_reverse_search.{h,cc}` | O-mode `SearchHybrid` (RPN add/subtract/exclude algebra) and component candidates. |
+| `src/ids_reverse_translator.{h,cc}` | Translator, I-mode code search, O-mode candidate construction. |
+| `src/ids_reverse_search.{h,cc}` | I-mode `SearchComponents`, O-mode `SearchHybrid` (RPN add/subtract/exclude algebra), component candidates. |
 | `ids_reverse.lua` | Whole Lua implementation; exports `processor`/`segmentor`/`translator`/`filter` and `_internal` for tests. |
 | `data/` | Python/Lua generator, raw input tables, generated derived tables, ignored outputs. |
 | `data/pinyin_readings.txt` | pypinyin 0.55.0 derived tone/normal readings used by the C++ builder. |
@@ -119,8 +122,8 @@ lua5.5 plugins/ids-reverse/tests/bench_ids_reverse.lua
 - The full builder parity test is `tests/compare_data_builder.sh`; it runs the
   Python and C++ generators and compares the output byte for byte.
 - For runtime behavior, load the plugin in a real frontend and run the checks
-  listed in the README (O mode, subtraction/addition/exclusion, variants,
-  hotkeys).
+  listed in the README (I mode, O mode, subtraction/addition/exclusion,
+  variants, hotkeys).
 
 Inspect the binary data with:
 
@@ -163,11 +166,18 @@ Run it from `data/`; all input paths are relative. It reads `IDS_raw.TXT`,
 ### Components and configuration
 
 All four components share one namespace (`ids_reverse` by default, overridable
-by the ticket namespace). The single O mode is configured by top-level
-`prefix` (default `O`), `tag`, and `tips`. Legacy `search_*` and `hybrid_*`
-keys are ignored; I mode no longer exists. Component algebra is always
-**RPN/postfix**: operands first, then `+`/`-`/`!`; there is no infix mode or
-notation option.
+by the ticket namespace). Shared settings live at the top level; only
+`prefix`, `tag`, and `tips` are split into `search_*` and `hybrid_*`.
+
+- I mode (部首拼音检字) = **search**: `search_prefix` (default `I`),
+  `search_tag`, `search_tips` (`〔部首拼音检字〕`). Accepts only ASCII code
+  strings; `I木口` is unsupported.
+- O mode (部件/混合检字) = **hybrid**: `hybrid_prefix` (default `O`),
+  `hybrid_tag`, `hybrid_tips`. Component algebra is always **RPN/postfix**:
+  operands first, then `+`/`-`/`!`; there is no infix mode or notation option.
+
+If both prefixes are equal, search mode wins. Top-level `prefix`/`tag`/`tips`
+are no longer read.
 
 - Input encoding: `algebra` is a list of Rime spelling-algebra rules. Empty
   means identity/full pinyin. Rules are applied to the toneless syllable set to
@@ -196,6 +206,25 @@ from it, then `rime::Projection` applies `ids_reverse/algebra`. The resulting
   raw token so downstream prefix matching can expand it.
 - The Lua implementation mirrors this with a bundled Boost.Regex subset
   (`xlit`, `xform`, `erase`, `derive`, `fuzz`, `abbrev`, `reorder`).
+
+### I mode (部首拼音检字)
+
+1. `IdsReverseProcessor` accepts the leading `search_prefix` when idle and not
+   in `ascii_mode`, pushing it into the context (without entering O mode).
+2. `IdsReverseSegmentor` tags the whole input with `search_tag` and
+   `search_tips`.
+3. `IdsReverseTranslator::QuerySearch` strips the prefix. Empty query yields a
+   tips-only candidate; otherwise `SearchComponents` parses the remaining
+   ASCII code with `InputCodec` and calls `SearchByLeaves(..., true)`.
+4. `IdsReverseFilter` suppresses other translators when the input is exactly the
+   bare prefix.
+
+`SearchComponents` rejects non-ASCII input, so raw component characters are not
+supported in I mode. Leaves are standard pinyin syllables produced by
+`InputCodec::Segment`; `KeysForTerm(..., allow_prefix=true)` expands an
+incomplete ASCII code via `DecodePrefix` into all matching component tokens.
+Ranking is the common v4 rule: literal original-glyph hits, structural score,
+frequency, then candidate index.
 
 ### O mode
 
@@ -336,7 +365,7 @@ one changed. Applies to:
 | Add component alias | C++ `CanonMap`, generator `EQUIV_GROUPS`, Lua `CANON_MAP` |
 | Add block name/alias | `ids_store.cc`, both `kBlockNames`, Lua tables, dump script |
 | Change input encoding (spelling algebra) | `src/ids_reverse_input.{h,cc}`, `src/ids_reverse_config.{h,cc}`, Lua `build_codec`/`get_codec`, `README.md` |
-| Change search/ranking | `src/ids_reverse_search.cc` (`SearchByLeaves`, `RankHybrid`), plus Lua `search_by_leaves`/`rank_hybrid` |
+| Change search/ranking | `src/ids_reverse_search.cc` (`SearchComponents`, `SearchByLeaves`, `RankHybrid`), plus Lua `search_components`/`search_by_leaves`/`rank_hybrid` |
 | Change O-mode RPN evaluation | `src/ids_reverse_search.{h,cc}` (`EvaluateRpnLayers`/`ExpandRpnOperand`), composer processor, Lua `evaluate_rpn_layers`/`expand_rpn_operand`/`search_hybrid` |
 
 ## Before committing

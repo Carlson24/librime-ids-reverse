@@ -273,7 +273,9 @@ int LiteralHits(IdsStore& store,
 
 std::vector<const KeyEntry*> KeysForTerm(IdsStore& store,
                                          const std::string& term,
-                                         int count) {
+                                         int count,
+                                         const InputCodec& codec,
+                                         bool allow_prefix) {
   std::vector<const KeyEntry*> keys;
   auto add_token = [&](uint16_t t) {
     const KeyEntry* e = store.FindKeyByToken(t, count);
@@ -298,6 +300,19 @@ std::vector<const KeyEntry*> KeysForTerm(IdsStore& store,
   uint16_t rt = store.ResolveTerm(term);
   if (rt != kNoToken)
     add_token(rt);
+  if (!keys.empty() || !allow_prefix || !IsAsciiAlphaOnly(term))
+    return keys;
+  // I 模式前缀码：term 是编码前缀时，展开为所有读音以它开头的部件 token。
+  hash_set<uint16_t> expanded;
+  for (const auto& pinyin : codec.DecodePrefix(AsciiLower(term))) {
+    auto mit = store.py_map().find(pinyin);
+    if (mit == store.py_map().end())
+      continue;
+    for (uint16_t token : mit->second) {
+      if (expanded.insert(token).second)
+        add_token(token);
+    }
+  }
   return keys;
 }
 
@@ -305,7 +320,9 @@ std::vector<const KeyEntry*> KeysForTerm(IdsStore& store,
 // FullContains 过滤其他 term。避免按 id 截断 posting 导致高 id 字符漏检。
 std::vector<uint32_t> IntersectPostings(IdsStore& store,
                                         const std::vector<std::string>& terms,
-                                        const std::vector<int>& counts) {
+                                        const std::vector<int>& counts,
+                                        const InputCodec& codec,
+                                        bool allow_prefix) {
   if (terms.empty())
     return {};
 
@@ -322,7 +339,8 @@ std::vector<uint32_t> IntersectPostings(IdsStore& store,
   for (size_t i = 0; i < terms.size(); ++i) {
     TermKeys tk;
     hash_set<const KeyEntry*> seen_keys;
-    for (const KeyEntry* e : KeysForTerm(store, terms[i], counts[i])) {
+    for (const KeyEntry* e :
+         KeysForTerm(store, terms[i], counts[i], codec, allow_prefix)) {
       if (!seen_keys.insert(e).second)
         continue;
       if (!e || e->full_cnt == 0)
@@ -896,7 +914,8 @@ struct ExcludeEntries {
 };
 
 ExcludeEntries BuildExcludeEntries(IdsStore& store,
-                                   const std::vector<std::string>& excludes) {
+                                   const std::vector<std::string>& excludes,
+                                   const InputCodec& codec) {
   ExcludeEntries out;
   hash_set<const KeyEntry*> seen_keys;
   hash_set<uint32_t> seen_ids;
@@ -914,7 +933,7 @@ ExcludeEntries BuildExcludeEntries(IdsStore& store,
   };
 
   for (const auto& term : excludes) {
-    for (const KeyEntry* e : KeysForTerm(store, term, 1)) {
+    for (const KeyEntry* e : KeysForTerm(store, term, 1, codec, false)) {
       if (!seen_keys.insert(e).second)
         continue;
       out.postings.push_back(e);
@@ -973,7 +992,8 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
                                      const InputCodec& codec,
                                      size_t max_results,
                                      const rime::hash_set<int>* disabled_blocks,
-                                     const ExcludeEntries& exclude_entries) {
+                                     const ExcludeEntries& exclude_entries,
+                                     bool allow_prefix = false) {
   std::vector<std::string> normalized;
   for (const auto& raw : leaves) {
     std::string n = NormalizeComponent(raw, codec);
@@ -1007,7 +1027,7 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
     // 单 term 只需字频头部；完整倒排可能有十万级 id，且首个 500 候选本应按
     // 字频选取，直接用 HEAD 既更快也更符合排序目标。
     std::vector<const KeyEntry*> entries =
-        KeysForTerm(store, order[0], counts[0]);
+        KeysForTerm(store, order[0], counts[0], codec, allow_prefix);
     if (entries.size() == 1) {
       const KeyEntry* e = entries[0];
       const uint32_t* head = store.HeadIds(*e);
@@ -1023,7 +1043,7 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
       }
     }
   } else {
-    cands = IntersectPostings(store, order, counts);
+    cands = IntersectPostings(store, order, counts, codec, allow_prefix);
   }
   if (disabled_blocks) {
     cands.erase(std::remove_if(cands.begin(), cands.end(),
@@ -1102,6 +1122,25 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
 
 const hash_set<std::string>& AtomicComponents() {
   return AtomicComponentsInternal();
+}
+
+std::vector<uint32_t> SearchComponents(
+    IdsStore& store,
+    const std::string& query,
+    const InputCodec& codec,
+    size_t max_results,
+    const rime::hash_set<int>* disabled_blocks) {
+  std::string lower = AsciiLower(query);
+  // I 模式只接受编码串；汉字等非 ASCII 输入不在该模式支持范围内。
+  for (unsigned char c : lower) {
+    if (c >= 0x80)
+      return {};
+  }
+  std::vector<std::string> leaves = codec.Segment(lower);
+  if (leaves.empty())
+    return {};
+  return SearchByLeaves(store, leaves, codec, max_results, disabled_blocks, {},
+                        true);
 }
 
 namespace {
@@ -1298,7 +1337,7 @@ std::vector<uint32_t> SearchHybrid(IdsStore& store,
   std::vector<std::string> current = std::move(eval.components);
   std::vector<std::string> excludes = std::move(eval.excludes);
 
-  ExcludeEntries exclude_entries = BuildExcludeEntries(store, excludes);
+  ExcludeEntries exclude_entries = BuildExcludeEntries(store, excludes, codec);
 
   // 纯减法：先给出剩余部件本身，再同步检索包含这些部件的字。
   // 例如 O达大-：首选 辶，随后列出 边/达/近/连/道 等。
