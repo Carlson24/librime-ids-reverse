@@ -15,6 +15,9 @@ namespace ids_reverse {
 class IdsStore;
 class InputCodec;
 
+// 不应继续拆分的原子部件集合，数据生成器与运行时共用。
+const rime::hash_set<std::string>& AtomicComponents();
+
 // components 为已选部件文本与后缀运算符层（"+" / "-" / "!"），按输入顺序排列。
 // 表达式始终按逆波兰后缀求值。
 std::vector<uint32_t> SearchHybrid(IdsStore& store,

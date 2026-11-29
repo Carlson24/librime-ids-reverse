@@ -407,7 +407,61 @@ O 模式不再依赖 `recognizer/patterns/ids_reverse` 和 `matcher`。
 
 ---
 
-## 生成数据
+## 数据生成
+
+### C++ 插件：部署时自动生成
+
+librime 提供部署任务 hook 时（本仓库的 `lyraime-librime` 分支），维护部署会
+自动调用 `ids_reverse_data_update`：
+
+1. 从用户目录读取手动提供的原始 IDS 数据；
+2. 使用插件自带的 `pinyin_readings.txt` / `nfkd_compat.txt`；
+3. 生成 `<用户数据目录>/build/ids_data.bin`；
+4. 写入 stamp；源文件未变化时，后续部署直接跳过。
+
+原始数据由用户手动放置到以下任一目录：
+
+```text
+<用户数据目录>/ids_reverse/
+<共享数据目录>/ids_reverse/
+$RIME_IDS_REVERSE_DATA_DIR/
+```
+
+原始 IDS 数据至少需要：
+
+```text
+IDS_raw.TXT
+ids_zitools.txt
+ids_lv1.txt
+```
+
+可选：
+
+```text
+EquivalentUnifiedIdeograph.txt
+ids_variants.txt
+wanxiang_charset.dict.yaml
+excel_sheet2_pinyin.json
+```
+
+`pinyin_readings.txt`（pypinyin 0.55.0 派生表）和 `nfkd_compat.txt` 默认随插件
+安装到 `<共享数据目录>/ids_reverse/`；如果发行版没有安装，也可以从本仓库
+`data/` 复制到上述原始数据目录。
+
+可以用环境变量覆盖路径：
+
+```sh
+RIME_IDS_REVERSE_DATA_DIR=/path/to/ids-reverse-data
+RIME_IDS_REVERSE_DATA_FILE=/path/to/ids_data.bin
+```
+
+> 官方 `master` 等没有部署 hook 的 librime 不会注册该任务，插件会正常加载但
+> 跳过自动生成；此时继续使用手动生成的 `ids_data.bin`。
+
+### Lua / 手动 / CI：Python 生成
+
+Lua 版仍然使用 Python 生成器，或直接复用 C++ 部署任务产出的同一份
+`ids_data.bin`。
 
 ```sh
 cd plugins/ids-reverse/data
@@ -420,7 +474,7 @@ python3 generate_data_v4.py    # 依赖 pypinyin
 - `ids_zitools.txt`
 - `ids_lv1.txt`
 - `EquivalentUnifiedIdeograph.txt`
-- `excel_sheet2_pinyin.json`（部件读音补充表）
+- `excel_sheet2_pinyin.json`（部件读音补充表，已合并进 C++ 生成的表）
 - `ids_variants.txt`（异体字表，`原始汉字\t异体字（空格分隔）`）
 - `wanxiang_charset.dict.yaml`（可选的本地字符集来源，不存在则跳过）
 
@@ -428,6 +482,12 @@ python3 generate_data_v4.py    # 依赖 pypinyin
 
 > IDS4 v4 与 v3/v2/v1、旧 IDS3 数据文件不兼容。升级插件后必须重新生成 `ids_data.bin`；
 > 读取到旧版本号时会直接加载失败。
+
+C++ 生成器与 Python 生成器应逐字节一致，可用以下脚本对拍：
+
+```sh
+plugins/ids-reverse/tests/compare_data_builder.sh build/plugins/ids-reverse/ids_reverse_data_gen
+```
 
 数据检查：
 
@@ -447,7 +507,8 @@ python3 dump_ids_v4.py ids_data.bin
 
 - 使用 Python 3.14 + `pypinyin==0.55.0` 生成 `ids_data.bin`；
 - 校验 IDS4 v4 结构并运行 Lua 功能测试；
-- 上传 `ids_data.bin` / `ids_data.bin.sha256` 作为 workflow artifact；
+- 打包 `ids_reverse_data_sources.zip`（解压后得到 `ids_reverse/`，放入用户数据目录即可）；
+- 上传 `ids_data.bin` / `ids_reverse_data_sources.zip` 及对应 `.sha256` 作为 workflow artifact；
 - 创建或更新 `ids-data-latest` Release 并覆盖其中的资产。
 
 也可以在 `release_tag` 中输入日期版本（例如 `ids-data-2026.11.27`）以保留历史数据。
@@ -455,6 +516,7 @@ python3 dump_ids_v4.py ids_data.bin
 
 ```text
 https://github.com/Carlson24/librime-ids-reverse/releases/download/ids-data-latest/ids_data.bin
+https://github.com/Carlson24/librime-ids-reverse/releases/download/ids-data-latest/ids_reverse_data_sources.zip
 ```
 
 ---
@@ -468,6 +530,14 @@ cmake --build build --target rime-ids-reverse
 # 产出：build/lib/rime-plugins/librime-ids-reverse.so
 ```
 
+需要命令行生成器（对拍/手动生成）时：
+
+```sh
+cmake -S . -B build -DIDS_REVERSE_BUILD_DATA_TOOL=ON
+cmake --build build --target ids_reverse_data_gen
+build/plugins/ids-reverse/ids_reverse_data_gen --source plugins/ids-reverse/data --output ids_data.bin
+```
+
 ---
 
 ## 部署
@@ -476,7 +546,13 @@ cmake --build build --target rime-ids-reverse
 
 - 插件 `.so` 放到 `librime.so` 同级的 `rime-plugins/` 目录；
 - 确保前端（fcitx5-rime / ibus-rime / Weasel / LyraIME）加载的是这次新构建的 librime；
-- `ids_data.bin` 放入用户数据目录的 `build/` 下，或使用绝对路径。
+- 把原始 IDS 数据放到 `<用户数据目录>/ids_reverse/`（见“数据生成”）；
+- 维护部署时插件会生成 `<用户数据目录>/build/ids_data.bin`，无需手动放置；
+- 如果运行方没有部署 hook，则继续手动放置 `ids_data.bin` 到 `build/` 下，或使用绝对路径；
+- 也可以在部署后直接使用 `ids_data.bin` 的绝对路径。
+
+> 首次生成完整数据约需数十秒。Windows 上如果 `ids_data.bin` 正被引擎 mmap，
+> 替换可能失败；建议在前端启动时的维护部署阶段完成生成。
 
 ---
 

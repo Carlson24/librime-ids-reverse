@@ -41,6 +41,97 @@ jobs:
         run: |
           python -m pip install --no-cache-dir pypinyin==0.55.0
 
+      - name: Verify derived C++ tables
+        working-directory: data
+        run: |
+          python3 export_pinyin.py > /tmp/pinyin_readings.txt
+          diff -u pinyin_readings.txt /tmp/pinyin_readings.txt
+          python3 export_nfkd.py > /tmp/nfkd_compat.txt
+          diff -u nfkd_compat.txt /tmp/nfkd_compat.txt
+          python3 gen_cpp_tables.py > /tmp/ids_reverse_data_tables.h
+          diff -u ../src/ids_reverse_data_tables.h \
+            /tmp/ids_reverse_data_tables.h
+
+      - name: Package data sources
+        working-directory: data
+        run: |
+          set -euo pipefail
+
+          rm -rf "$RUNNER_TEMP/ids_reverse_pkg"
+          mkdir -p "$RUNNER_TEMP/ids_reverse_pkg/ids_reverse"
+
+          cp IDS_raw.TXT \
+             ids_zitools.txt \
+             ids_lv1.txt \
+             EquivalentUnifiedIdeograph.txt \
+             ids_variants.txt \
+             wanxiang_charset.dict.yaml \
+             pinyin_readings.txt \
+             nfkd_compat.txt \
+             excel_sheet2_pinyin.json \
+             "$RUNNER_TEMP/ids_reverse_pkg/ids_reverse/"
+
+          cat > "$RUNNER_TEMP/ids_reverse_pkg/ids_reverse/README.txt" <<'EOF'
+          IDS 数据源文件
+
+          解压到 Rime 用户数据目录，使文件位于：
+            <用户数据目录>/ids_reverse/
+
+          C++ 插件会在维护部署时自动生成 build/ids_data.bin。
+          Lua 版仍可从仓库获取 data/generate_data_v4.py 生成
+          （需要 pypinyin==0.55.0）。
+
+          文件说明：
+            IDS_raw.TXT                       BabelStone IDS 基础数据
+            ids_zitools.txt                   zi.tools Level 2
+            ids_lv1.txt                       zi.tools Level 1
+            EquivalentUnifiedIdeograph.txt    康熙部首/兼容字等价映射
+            ids_variants.txt                  异体字关系
+            wanxiang_charset.dict.yaml        常用字优先级
+            pinyin_readings.txt               pypinyin 0.55.0 派生读音表
+            nfkd_compat.txt                   NFKD 兼容汉字映射
+            excel_sheet2_pinyin.json          部件读音补充（Python 生成器使用）
+          EOF
+
+          python3 - <<'PY'
+          import os
+          import zipfile
+
+          root = os.path.join(os.environ["RUNNER_TEMP"], "ids_reverse_pkg")
+          out = os.path.join(os.environ["GITHUB_WORKSPACE"], "data",
+                             "ids_reverse_data_sources.zip")
+          names = [
+              "IDS_raw.TXT",
+              "ids_zitools.txt",
+              "ids_lv1.txt",
+              "EquivalentUnifiedIdeograph.txt",
+              "ids_variants.txt",
+              "wanxiang_charset.dict.yaml",
+              "pinyin_readings.txt",
+              "nfkd_compat.txt",
+              "excel_sheet2_pinyin.json",
+              "README.txt",
+          ]
+          with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+              for name in names:
+                  archive.write(os.path.join(root, "ids_reverse", name),
+                                "ids_reverse/" + name)
+
+          with zipfile.ZipFile(out) as archive:
+              entries = set(archive.namelist())
+              print("\n".join(sorted(entries)))
+              bad = archive.testzip()
+              if bad is not None:
+                  raise SystemExit("corrupt zip entry: " + bad)
+              for name in names:
+                  if "ids_reverse/" + name not in entries:
+                      raise SystemExit("missing zip entry: " + name)
+          PY
+
+          sha256sum ids_reverse_data_sources.zip \
+            > ids_reverse_data_sources.zip.sha256
+          cat ids_reverse_data_sources.zip.sha256
+
       - name: Generate IDS data
         working-directory: data
         env:
@@ -97,10 +188,14 @@ jobs:
 
           size=$(stat -c%s ids_data.bin)
           sha=$(sha256sum ids_data.bin | cut -d' ' -f1)
+          sources_size=$(stat -c%s ids_reverse_data_sources.zip)
+          sources_sha=$(sha256sum ids_reverse_data_sources.zip | cut -d' ' -f1)
 
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "size=$size" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "sources_size=$sources_size" >> "$GITHUB_OUTPUT"
+          echo "sources_sha=$sources_sha" >> "$GITHUB_OUTPUT"
 
       - name: Write release notes
         run: |
@@ -108,6 +203,8 @@ jobs:
 
           size="${{ steps.meta.outputs.size }}"
           size_mb=$(awk -v n="$size" 'BEGIN { printf "%.2f", n / 1024 / 1024 }')
+          sources_size="${{ steps.meta.outputs.sources_size }}"
+          sources_size_mb=$(awk -v n="$sources_size" 'BEGIN { printf "%.2f", n / 1024 / 1024 }')
 
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
           IDS4 数据由 GitHub Actions 自动生成。
@@ -116,10 +213,13 @@ jobs:
           - 运行：[${{ github.run_number }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
           - Python：3.14
           - pypinyin：0.55.0
-          - 文件大小：${size} 字节（约 ${size_mb} MB）
-          - SHA256：\`${{ steps.meta.outputs.sha }}\`
+          - 数据文件：\`ids_data.bin\`，${size} 字节（约 ${size_mb} MB）
+          - 数据文件 SHA256：\`${{ steps.meta.outputs.sha }}\`
+          - 源文件包：\`ids_reverse_data_sources.zip\`，${sources_size} 字节（约 ${sources_size_mb} MB）
+          - 源文件包 SHA256：\`${{ steps.meta.outputs.sources_sha }}\`
 
-          下载后可使用 \`ids_data.bin.sha256\` 校验文件完整性。
+          下载后可使用对应的 \`.sha256\` 文件校验完整性。
+          源文件包解压后得到 \`ids_reverse/\`，放到 Rime 用户数据目录即可。
           EOF
 
       - name: Upload workflow artifact
@@ -129,6 +229,8 @@ jobs:
           path: |
             data/ids_data.bin
             data/ids_data.bin.sha256
+            data/ids_reverse_data_sources.zip
+            data/ids_reverse_data_sources.zip.sha256
           if-no-files-found: error
           # retention-days: 30
 
@@ -141,6 +243,8 @@ jobs:
           files: |
             data/ids_data.bin
             data/ids_data.bin.sha256
+            data/ids_reverse_data_sources.zip
+            data/ids_reverse_data_sources.zip.sha256
           fail_on_unmatched_files: true
           overwrite_files: true
           make_latest: ${{ inputs.make_latest }}

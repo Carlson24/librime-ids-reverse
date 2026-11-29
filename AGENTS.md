@@ -16,7 +16,11 @@ Chinese; preserve that.
 
 | Path | Responsibility |
 |---|---|
-| `src/ids_reverse_module.cc` | `RIME_REGISTER_MODULE(ids_reverse)`; registers the four components. |
+| `src/ids_reverse_module.cc` | `RIME_REGISTER_MODULE(ids_reverse)`; registers the four components, the deploy task, and (when available) the deploy hook provider. |
+| `src/ids_reverse_deploy_hook.h` | SFINAE detection of `RimeApi::add_deploy_task_provider` / `schedule_task`; keeps the plugin compilable on librime without deploy hooks. |
+| `src/ids_reverse_deploy_task.{h,cc}` | Maintenance deploy task: resolve sources, stamp/hash, atomic write, build `ids_data.bin`. |
+| `src/ids_reverse_data_builder.{h,cc}` | C++ port of `generate_data_v4.py`; builds IDS4 v4 from raw sources. Must stay byte-identical to Python. |
+| `src/ids_reverse_data_tables.h` | Generated C++ tables (equivalence groups, radical pinyin, strokes, preferred order, NFKD tone map). Regenerate with `data/gen_cpp_tables.py`. |
 | `src/ids_reverse_config.{h,cc}` | Shared config loading/defaults, `ids_reverse` namespace, hybrid state property, lazy `IdsStore` loading. |
 | `src/ids_store.{h,cc}` | IDS4 data layer: mmap, dense ids, section parsing, tokens, postings, canon/block tables. |
 | `src/ids_text.{h,cc}` | UTF-8/IDS helpers, `FormatIds`, block names, candidate comments. |
@@ -25,10 +29,14 @@ Chinese; preserve that.
 | `src/ids_reverse_translator.{h,cc}` | Translator, O-mode candidate construction. |
 | `src/ids_reverse_search.{h,cc}` | O-mode `SearchHybrid` (RPN add/subtract/exclude algebra) and component candidates. |
 | `ids_reverse.lua` | Whole Lua implementation; exports `processor`/`segmentor`/`translator`/`filter` and `_internal` for tests. |
-| `data/` | Generator, raw input tables, ignored outputs. |
-| `.github/workflows/build-ids-data.yml` | Manual data generation, verification, artifact upload, and Release publishing. |
+| `data/` | Python/Lua generator, raw input tables, generated derived tables, ignored outputs. |
+| `data/pinyin_readings.txt` | pypinyin 0.55.0 derived tone/normal readings used by the C++ builder. |
+| `data/nfkd_compat.txt` | 1:1 NFKD compatibility mappings used by the C++ builder. |
+| `data/export_pinyin.py` / `data/export_nfkd.py` / `data/gen_cpp_tables.py` | Regenerate the committed tables; not used at deploy time. |
+| `tools/ids_data_gen.cc` | Optional CLI for parity tests and manual generation (`IDS_REVERSE_BUILD_DATA_TOOL=ON`). |
+| `.github/workflows/build-ids-data.yml` | Manual data generation, verification, source zip packaging, artifact upload, and Release publishing. |
 | `examples/` | Standalone schema and patch templates. |
-| `tests/` | Pure-Lua functional tests and latency benchmark. |
+| `tests/` | Pure-Lua functional tests, latency benchmark, and C++ deploy-task tests. |
 | `README.md` | User documentation (Chinese). |
 
 This directory is its **own git repository**, nested inside librime and ignored
@@ -53,6 +61,26 @@ cmake --build build --target rime-ids-reverse -j
   adding or removing source files.
 - `RIME_PLUGINS_DIR` (default `rime-plugins`) controls the plugin output
   directory; librime loads separate plugins from there at runtime.
+- `IDS_REVERSE_BUILD_DATA_TOOL=ON` builds `ids_reverse_data_gen`, used by
+  `tests/compare_data_builder.sh`.
+- `BUILD_TEST=ON` builds `ids_reverse_deploy_test` and `ids_reverse_hook_test`
+  and registers them with CTest.
+
+### Deploy task
+
+- Source files are supplied by the user (`<user_data>/ids_reverse/`,
+  `<shared_data>/ids_reverse/`, or `RIME_IDS_REVERSE_DATA_DIR`); they are not
+  installed by CMake.
+- Only `pinyin_readings.txt` and `nfkd_compat.txt` are installed, under
+  `<shared_data>/ids_reverse/`.
+- The output defaults to `<user_data>/build/ids_data.bin`; override with
+  `RIME_IDS_REVERSE_DATA_FILE`.
+- If the running librime has no deploy hook (upstream `master`), provider
+  registration is skipped at compile time and/or runtime; the plugin still
+  loads and uses a manually supplied `ids_data.bin`.
+- The builder is intentionally byte-for-byte compatible with
+  `data/generate_data_v4.py`; run `tests/compare_data_builder.sh` after
+  changing either side.
 
 ## Lua deployment
 
@@ -83,9 +111,16 @@ lua5.5 plugins/ids-reverse/tests/bench_ids_reverse.lua
 - Tests are pure Lua and do not need a running Rime engine, but they do need
   `data/ids_data.bin`. If omitted, the path defaults relative to the script.
 - They use `M._internal`; keep that table usable when refactoring.
-- There are **no C++ unit tests** in this plugin. Verify C++ changes by loading
-  the plugin in a real frontend and running the checks listed in the README
-  (O mode, subtraction/addition/exclusion, variants, hotkeys).
+- C++ deploy tests are built with `BUILD_TEST=ON`:
+  - `ids_reverse_deploy_test` uses a tiny synthetic source tree and checks the
+    task/stamp behavior without running the full generator;
+  - `ids_reverse_hook_test` runs `RimeInitialize` + `start_maintenance` and
+    verifies the provider scheduled the task.
+- The full builder parity test is `tests/compare_data_builder.sh`; it runs the
+  Python and C++ generators and compares the output byte for byte.
+- For runtime behavior, load the plugin in a real frontend and run the checks
+  listed in the README (O mode, subtraction/addition/exclusion, variants,
+  hotkeys).
 
 Inspect the binary data with:
 

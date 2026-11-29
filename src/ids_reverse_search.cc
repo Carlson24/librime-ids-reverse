@@ -116,18 +116,17 @@ std::vector<std::string> TopLeavesOfComponent(IdsStore& store,
   return leaves;
 }
 
-const hash_set<std::string>& AtomicComponents() {
+const hash_set<std::string>& AtomicComponentsInternal() {
   static const hash_set<std::string> kAtomic = {
       "木", "氵", "水", "火", "灬", "土", "金", "钅", "日", "月", "目", "口",
       "人", "亻", "手", "扌", "心", "忄", "女", "子", "艹", "言", "讠", "石",
       "田", "山", "刀", "刂", "力", "又", "十", "大", "小", "工", "弓", "广",
-      "门", "马", "鸟", "鱼", "虫", "犭", "犬", "辶", "宀", "冖", "竹",
-      "⺮", "米", "糸", "纟", "车", "足", "⻊", "雨", "页", "酉", "贝", "走",
-      "身", "辰", "阝", "阜", "方", "斤", "止", "歹", "毛",
-      "氏", "气", "白", "皮", "皿", "矢", "示", "礻", "禾", "立", "舟",
-      "艮", "见", "角", "豆", "豕", "豸", "赤", "革", "风", "飞",
-      "饣", "首", "骨", "鬼", "鼎", "鼓", "鼠", "鼻", "齐",
-      "齿", "龙", "龟", "几", "八", "巴", "电", "习",
+      "门", "马", "鸟", "鱼", "虫", "犭", "犬", "辶", "宀", "冖", "竹", "⺮",
+      "米", "糸", "纟", "车", "足", "⻊", "雨", "页", "酉", "贝", "走", "身",
+      "辰", "阝", "阜", "方", "斤", "止", "歹", "毛", "氏", "气", "白", "皮",
+      "皿", "矢", "示", "礻", "禾", "立", "舟", "艮", "见", "角", "豆", "豕",
+      "豸", "赤", "革", "风", "飞", "饣", "首", "骨", "鬼", "鼎", "鼓", "鼠",
+      "鼻", "齐", "齿", "龙", "龟", "几", "八", "巴", "电", "习",
       // Canon() 归一后的代表字形
       "⺡", "⺣", "⺅", "龵", "⺖", "⺾", "⺬", "⺭", "⻐", "⻠", "⺰", "⺲",
       "⻌", "⻖", "⺩", "⺙", "⺹", "⻊", "⺫", "⺮", "⺉", "⺶", "㇒", "㇐",
@@ -144,7 +143,7 @@ std::vector<std::string> AtomicDecomposition(
   auto hit = cache->find(ch);
   if (hit != cache->end())
     return hit->second;
-  if (depth > 2 || AtomicComponents().count(ch)) {
+  if (depth > 2 || AtomicComponentsInternal().count(ch)) {
     std::vector<std::string> r = {ch};
     (*cache)[ch] = r;
     return r;
@@ -791,9 +790,9 @@ std::optional<std::vector<std::string>> SubtractCharacter(
     return std::vector<std::string>{};
   // 用户输入/当前项按原始字形判断原子性，保留 龍 等传统复合字的可拆分性；
   // 递归进入分解叶子时则按归一化字形判断，避免把 辵/⻍ 等变体继续拆成笔画。
-  bool atomic = AtomicComponents().count(base) != 0;
+  bool atomic = AtomicComponentsInternal().count(base) != 0;
   if (!atomic && from_leaf)
-    atomic = AtomicComponents().count(norm_base) != 0;
+    atomic = AtomicComponentsInternal().count(norm_base) != 0;
   if (depth > 3 || atomic)
     return std::nullopt;
 
@@ -1100,6 +1099,10 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
 }
 
 }  // namespace
+
+const hash_set<std::string>& AtomicComponents() {
+  return AtomicComponentsInternal();
+}
 
 namespace {
 
