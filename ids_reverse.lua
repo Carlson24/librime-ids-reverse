@@ -1713,7 +1713,7 @@ do
     return code ~= nil and #code >= #prefix and code:sub(1, #prefix) == prefix
   end
 
-  function Codec:segment_chunk(chunk)
+  function Codec:segment_chunk(chunk, complete_only)
     local n = #chunk
     if n == 0 then return {} end
 
@@ -1736,12 +1736,12 @@ do
     if not prefix_ok[1] then return {} end
 
     local memo = {}
-    memo[n + 1] = { cost = 0, next = n + 1, token = "" }
+    memo[n + 1] = { cost = 0, next = n + 1, token = "", exact = false }
     for i = n, 1, -1 do
       local best
       if memo[i + 1] then
         best = { cost = 1000 + memo[i + 1].cost, next = i + 1,
-                 token = chunk:sub(i, i) }
+                 token = chunk:sub(i, i), exact = false }
       end
       local max_len = math.min(self.max_len, n - i + 1)
       for len = max_len, 1, -1 do
@@ -1753,14 +1753,15 @@ do
                        + memo[i + len].cost
           if not best or cost < best.cost then
             best = { cost = cost, next = i + len,
-                     token = preferred_token(code, list) }
+                     token = preferred_token(code, list), exact = true }
           end
         end
       end
       if memo[n + 1] and self:has_code_prefix(chunk:sub(i)) then
         local cost = 50 + memo[n + 1].cost
         if not best or cost < best.cost then
-          best = { cost = cost, next = n + 1, token = chunk:sub(i) }
+          best = { cost = cost, next = n + 1, token = chunk:sub(i),
+                   exact = false }
         end
       end
       memo[i] = best
@@ -1768,24 +1769,30 @@ do
     local tokens = {}
     local pos = 1
     while pos <= n and memo[pos] and memo[pos].next > pos do
-      if memo[pos].token ~= "" then tokens[#tokens + 1] = memo[pos].token end
+      if memo[pos].token ~= "" and (not complete_only or memo[pos].exact) then
+        tokens[#tokens + 1] = memo[pos].token
+      end
       pos = memo[pos].next
     end
-    if pos <= n then return { chunk } end
+    if pos <= n then return complete_only and {} or { chunk } end
     return tokens
   end
 
-  function Codec:segment(input)
+  function Codec:segment(input, complete_only)
     if input == "" then return {} end
     if has_separator(input) then
       local out = {}
       for _, part in ipairs(split_separator(input)) do
-        local sub = self:segment(part)
+        local sub = self:segment(part, complete_only)
         for _, t in ipairs(sub) do out[#out + 1] = t end
       end
       return out
     end
-    return self:segment_chunk(ascii_lower(input))
+    return self:segment_chunk(ascii_lower(input), complete_only)
+  end
+
+  function Codec:segment_complete(input)
+    return self:segment(input, true)
   end
 
   build_codec = function(store, rule_formulas)
@@ -3153,6 +3160,7 @@ local function search_by_leaves(store, leaves, codec, max_results,
 end
 
 -- I 模式（部首拼音检字）：只接受 ASCII 编码串；汉字部件输入返回空。
+-- Lua 版仅允许完整音节参与，未完成的后续前缀自动忽略以保留已有完整音节候选。
 local function search_components(store, query, max_results, codec,
                                  disabled_blocks)
   if query == "" then return {} end
@@ -3164,13 +3172,13 @@ local function search_components(store, query, max_results, codec,
                     .. max_results .. disabled_cache_key(disabled_blocks)
   local hit = cache_get(hybrid_cache, cache_key)
   if hit then return hit end
-  local leaves = codec:segment(lower)
+  local leaves = codec:segment_complete(lower)
   if #leaves == 0 then
     cache_put(hybrid_cache, cache_key, {}, 256)
     return {}
   end
   local results = search_by_leaves(store, leaves, codec, max_results,
-                                   disabled_blocks, nil, true, true)
+                                   disabled_blocks, nil, false, true)
   cache_put(hybrid_cache, cache_key, results, 256)
   return results
 end
