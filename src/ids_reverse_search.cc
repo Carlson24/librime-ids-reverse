@@ -335,6 +335,7 @@ std::vector<uint32_t> IntersectPostings(IdsStore& store,
   term_keys.reserve(terms.size());
   size_t seed_index = 0;
   uint64_t seed_size = std::numeric_limits<uint64_t>::max();
+  bool any_multi_large = false;
 
   for (size_t i = 0; i < terms.size(); ++i) {
     TermKeys tk;
@@ -350,11 +351,68 @@ std::vector<uint32_t> IntersectPostings(IdsStore& store,
     }
     if (tk.entries.empty())
       return {};
+    if (tk.entries.size() > 8)
+      any_multi_large = true;
     term_keys.push_back(std::move(tk));
     if (term_keys.back().total < seed_size) {
       seed_size = term_keys.back().total;
       seed_index = i;
     }
+  }
+
+  if (any_multi_large) {
+    // 非精确多 entry 前缀项（如 m/h 展开数百部件）折叠为 64-bit 位图后
+    // 按字求交，避免对每个种子候选做 O(#entries) 次内层线性扫表。
+    const uint32_t words = store.word_count();
+    const uint32_t nchars = store.num_chars();
+    auto fill_term_bits = [&](const TermKeys& tk, std::vector<uint64_t>* out) {
+      out->assign(words, 0);
+      for (const KeyEntry* e : tk.entries) {
+        if (e->kind == 1) {
+          const uint64_t* src = store.FullWords(*e);
+          for (uint32_t w = 0; w < words; ++w)
+            (*out)[w] |= src[w];
+        } else {
+          const uint32_t* a = store.FullIds(*e);
+          for (uint32_t k = 0; k < e->full_cnt; ++k) {
+            uint32_t id = a[k];
+            if (id < nchars)
+              (*out)[id >> 6] |= 1ULL << (id & 63);
+          }
+        }
+      }
+    };
+    std::vector<uint64_t> acc_bits;
+    std::vector<uint64_t> tmp_bits;
+    fill_term_bits(term_keys[seed_index], &acc_bits);
+    for (size_t i = 0; i < term_keys.size(); ++i) {
+      if (i == seed_index)
+        continue;
+      if (term_keys[i].entries.size() == 1 &&
+          term_keys[i].entries[0]->kind == 1) {
+        const uint64_t* src = store.FullWords(*term_keys[i].entries[0]);
+        for (uint32_t w = 0; w < words; ++w)
+          acc_bits[w] &= src[w];
+      } else {
+        fill_term_bits(term_keys[i], &tmp_bits);
+        for (uint32_t w = 0; w < words; ++w)
+          acc_bits[w] &= tmp_bits[w];
+      }
+    }
+    std::vector<uint32_t> result;
+    for (uint32_t w = 0; w < words; ++w) {
+      uint64_t bits = acc_bits[w];
+      if (!bits)
+        continue;
+      const uint32_t base_id = w << 6;
+      while (bits) {
+        uint32_t id = base_id + Ctz64(bits);
+        if (id < nchars)
+          result.push_back(id);
+        bits &= (bits - 1);
+      }
+    }
+    return result;
   }
 
   std::vector<uint32_t> result;
