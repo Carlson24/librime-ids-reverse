@@ -181,12 +181,24 @@ ok(utf8.char(store:cp_of_id(search("kz", flypy)[1])) == "口",
    "I flypy kz 优先部件 口")
 ok(contains(chars(search("shuigong")), "江"), "I shuigong 包含 江")
 ok(contains(chars(search("bibi")), "比"), "I bibi 包含 比")
-ok(#search("m") > 0, "I 前缀 m 非空")
-ok(#search("sh") > 0, "I 前缀 sh 非空")
+ok(#search("m") == 0, "I 禁用单字母简拼 m 为空")
+ok(#search("sh") == 0, "I 禁用不完整前缀 sh 为空")
+local ding_full = search("ding")
+local dingk_full = search("dingk")
+ok(#ding_full > 0 and #dingk_full == #ding_full
+   and dingk_full[1] == ding_full[1], "I 已有完整音节 ding 后打 k 保留之前候选")
 ok(#search("木口") == 0, "I 模式不支持汉字部件输入")
 ok(#search("kzhc", flypy) > 0, "I flypy kzhc 非空")
 ok(#search("kouhao", flypy) == 0, "I flypy 严格拒绝全拼")
-ok(#search("kz", flypy) > 0, "I flypy 前缀 kz 非空")
+ok(#search("kz", flypy) > 0, "I flypy 完整音节 kz 非空")
+local flypy_mu = search("mu", flypy)
+local flypy_mum = search("mum", flypy)
+ok(#flypy_mu > 0 and #flypy_mum == #flypy_mu
+   and flypy_mum[1] == flypy_mu[1], "I flypy 已有完整音节 mu 后打 m 保留之前候选")
+local flypy_kz = search("kz", flypy)
+local flypy_kzh = search("kzh", flypy)
+ok(#flypy_kzh == #flypy_kz and flypy_kzh[1] == flypy_kz[1],
+   "I flypy 已有完整音节 kz 后打 h 保留之前候选")
 
 local bi_tokens = { store:find_token("匕"), store:find_token("匕") }
 local bi_exact = store:lookup_leaf_structure(bi_tokens)
