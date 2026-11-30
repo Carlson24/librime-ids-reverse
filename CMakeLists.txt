@@ -39,16 +39,20 @@ if(IDS_REVERSE_BUILD_DATA_TOOL)
 endif()
 
 if(BUILD_TEST)
-  add_executable(ids_reverse_deploy_test tests/deploy_task_test.cc)
-  target_include_directories(ids_reverse_deploy_test PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src)
-  if(ids_reverse_link_objects)
-    target_sources(ids_reverse_deploy_test PRIVATE
-      $<TARGET_OBJECTS:rime-ids-reverse-objs>)
+  # MSVC 合并动态库默认不导出插件内部 C++ 符号，无法跨 rime.dll 边界链接内部单测；
+  # Linux / 静态 / 分离插件构建仍构建 ids_reverse_deploy_test，Windows 合并 DLL 通过 ids_reverse_hook_test 覆盖部署钩子。
+  if(ids_reverse_link_objects OR NOT (WIN32 AND BUILD_SHARED_LIBS))
+    add_executable(ids_reverse_deploy_test tests/deploy_task_test.cc)
+    target_include_directories(ids_reverse_deploy_test PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    if(ids_reverse_link_objects)
+      target_sources(ids_reverse_deploy_test PRIVATE
+        $<TARGET_OBJECTS:rime-ids-reverse-objs>)
+    endif()
+    target_link_libraries(ids_reverse_deploy_test PRIVATE ${rime_library})
+    add_test(NAME ids_reverse_deploy_test
+      COMMAND ids_reverse_deploy_test)
   endif()
-  target_link_libraries(ids_reverse_deploy_test PRIVATE ${rime_library})
-  add_test(NAME ids_reverse_deploy_test
-    COMMAND ids_reverse_deploy_test)
 
   add_executable(ids_reverse_hook_test tests/deploy_hook_test.cc)
   target_include_directories(ids_reverse_hook_test PRIVATE
@@ -56,6 +60,9 @@ if(BUILD_TEST)
   if(ids_reverse_link_objects)
     target_sources(ids_reverse_hook_test PRIVATE
       $<TARGET_OBJECTS:rime-ids-reverse-objs>)
+  endif()
+  if(BUILD_SHARED_LIBS)
+    target_compile_definitions(ids_reverse_hook_test PRIVATE RIME_IMPORTS)
   endif()
   target_link_libraries(ids_reverse_hook_test PRIVATE ${rime_library})
   add_test(NAME ids_reverse_hook_test

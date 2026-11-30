@@ -436,16 +436,21 @@ rime::an<rime::Translation> IdsReverseTranslator::QueryHybrid(
   bool has_component = segment.HasTag("hanzi_component");
   if (!has_mode && !has_component)
     return nullptr;
+
+  HybridState st = ReadHybridState(ctx, config_.hybrid.prefix);
+  const std::string& pending = st.pending;
+  bool variant_pending = EndsWith(pending, config_.variant_trigger);
+  const std::string variant_result = ctx->get_property(kVariantsResultProperty);
+  if (pending.empty() && st.components.empty() && !variant_pending &&
+      variant_result.empty()) {
+    return nullptr;
+  }
+
   if (!EnsureLoaded())
     return nullptr;
 
   IdsStore& store = IdsStore::Instance();
-  HybridState st = ReadHybridState(ctx, config_.hybrid.prefix);
   auto translation = rime::New<rime::FifoTranslation>();
-  const std::string& pending = st.pending;
-  bool variant_pending = EndsWith(pending, config_.variant_trigger);
-
-  const std::string variant_result = ctx->get_property(kVariantsResultProperty);
   bool variant_result_stage = false;
   if (!variant_pending && !variant_result.empty()) {
     if (EndsWith(pending, variant_result)) {
