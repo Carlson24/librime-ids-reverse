@@ -164,6 +164,21 @@ local kouhao = search("kouhao")
 ok(#kouhao > 0, "I kouhao 非空")
 ok(contains(chars(kouhao), "號"), "I kouhao 包含 號")
 ok(utf8.char(store:cp_of_id(search("mumumu")[1])) == "森", "I mumumu 首选 森")
+local mu_ids = search("mu")
+ok(index_of(mu_ids, "木") == 1 and index_of(mu_ids, "目") == 2
+   and index_of(mu_ids, "母") == 3, "I mu 优先部件 木/目/母")
+local mu_wood = index_of(mu_ids, "木")
+local mu_he = index_of(mu_ids, "禾")
+ok(mu_wood ~= nil and mu_he ~= nil and mu_wood < mu_he,
+   "I mu 部件排在合体字前")
+local dingkou_ids = search("dingkou")
+ok(utf8.char(store:cp_of_id(dingkou_ids[1])) == "可", "I dingkou 首选 可")
+local dingkou_ke = index_of(dingkou_ids, "可")
+local dingkou_ding = index_of(dingkou_ids, "叮")
+ok(dingkou_ke ~= nil and dingkou_ding ~= nil and dingkou_ke < dingkou_ding,
+   "I dingkou 顺序完全匹配优先")
+ok(utf8.char(store:cp_of_id(search("kz", flypy)[1])) == "口",
+   "I flypy kz 优先部件 口")
 ok(contains(chars(search("shuigong")), "江"), "I shuigong 包含 江")
 ok(contains(chars(search("bibi")), "比"), "I bibi 包含 比")
 ok(#search("m") > 0, "I 前缀 m 非空")

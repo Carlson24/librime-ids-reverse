@@ -62,6 +62,16 @@ inline int64_t BoostExactStructureScore(int64_t score) {
   return score < kExactStructureFloor ? kExactStructureFloor : score;
 }
 
+// I 模式按音节展开部件后，顶层 IDS 顺序也完全一致的候选再提一档，
+// 例如 Idingkou -> 丁+口 -> 可 要排在 口+丁 -> 叮 前面。
+constexpr int64_t kExactOrderBonus = 40000000;
+constexpr int64_t kExactOrderFloor = 90000000;
+
+inline int64_t BoostExactOrderScore(int64_t score) {
+  score += kExactOrderBonus;
+  return score < kExactOrderFloor ? kExactOrderFloor : score;
+}
+
 inline uint32_t LeafStructHash(const uint16_t* tokens, size_t n) {
   uint32_t h = 2166136261u;
   auto mix = [&h](uint8_t v) {

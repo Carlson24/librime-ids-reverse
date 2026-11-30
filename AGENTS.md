@@ -215,7 +215,8 @@ from it, then `rime::Projection` applies `ids_reverse/algebra`. The resulting
    `search_tips`.
 3. `IdsReverseTranslator::QuerySearch` strips the prefix. Empty query yields a
    tips-only candidate; otherwise `SearchComponents` parses the remaining
-   ASCII code with `InputCodec` and calls `SearchByLeaves(..., true)`.
+   ASCII code with `InputCodec` and calls
+   `SearchByLeaves(..., allow_prefix=true, pinyin_terms=true)`.
 4. `IdsReverseFilter` suppresses other translators when the input is exactly the
    bare prefix.
 
@@ -223,7 +224,14 @@ from it, then `rime::Projection` applies `ids_reverse/algebra`. The resulting
 supported in I mode. Leaves are standard pinyin syllables produced by
 `InputCodec::Segment`; `KeysForTerm(..., allow_prefix=true)` expands an
 incomplete ASCII code via `DecodePrefix` into all matching component tokens.
-Ranking is the common v4 rule: literal original-glyph hits, structural score,
+
+With `pinyin_terms=true`, a single complete syllable also gets its `PY` component
+tokens (`木/目/母` for `mu`) moved ahead of the broad postings. Multi-syllable
+queries expand each syllable through `PY`, build the cartesian product, and look
+it up in `LEAF_STRUCT`; candidates whose top-level IDS order matches the query
+order (`丁+口` → `可`) get `BoostExactOrderScore`, ahead of multiset-only matches
+(`口+丁` → `叮`). Repeated syllables keep the count-based behavior (`Imumumu` →
+`森`). Ranking then falls back to literal original-glyph hits, structural score,
 frequency, then candidate index.
 
 ### O mode

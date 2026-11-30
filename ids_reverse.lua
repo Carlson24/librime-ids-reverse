@@ -40,10 +40,18 @@ local INVALID_ID = 0xFFFFFFFF
 
 local EXACT_STRUCTURE_BONUS = 20000000
 local EXACT_STRUCTURE_FLOOR = 70000000
+local EXACT_ORDER_BONUS = 40000000
+local EXACT_ORDER_FLOOR = 90000000
 
 local function boost_exact_structure(score)
   score = score + EXACT_STRUCTURE_BONUS
   if score < EXACT_STRUCTURE_FLOOR then score = EXACT_STRUCTURE_FLOOR end
+  return score
+end
+
+local function boost_exact_order(score)
+  score = score + EXACT_ORDER_BONUS
+  if score < EXACT_ORDER_FLOOR then score = EXACT_ORDER_FLOOR end
   return score
 end
 
@@ -2501,7 +2509,7 @@ local function sort_hybrid_limit(store, cands, scores, lits, limit)
 end
 
 local function rank_hybrid_strings(store, cands, normalized, raw, exact_ids,
-                                   score_limit)
+                                   ordered_exact_ids, score_limit)
   local user_atomics = {}
   local user_atomic_seq = {}
   local cache = {}
@@ -2525,7 +2533,9 @@ local function rank_hybrid_strings(store, cands, normalized, raw, exact_ids,
     local id = cands[i]
     local sc = score_hybrid_strings(store, id, norm_input, user_atomics,
                                     user_atomic_seq, cache)
-    if exact_ids and exact_ids[id] then
+    if ordered_exact_ids and ordered_exact_ids[id] then
+      sc = boost_exact_order(sc)
+    elseif exact_ids and exact_ids[id] then
       sc = boost_exact_structure(sc)
     end
     scores[i] = sc
@@ -2535,12 +2545,12 @@ local function rank_hybrid_strings(store, cands, normalized, raw, exact_ids,
 end
 
 local function rank_hybrid(store, cands, normalized, raw, exact_ids,
-                           score_limit)
+                           ordered_exact_ids, score_limit)
   if #cands <= 1 or #normalized == 0 then return cands end
   local q = build_query_atoms(store, normalized)
   if not q then
     return rank_hybrid_strings(store, cands, normalized, raw, exact_ids,
-                               score_limit)
+                               ordered_exact_ids, score_limit)
   end
   local limit = math.min(#cands, score_limit or 500)
   local q_counts, needs_literal = build_literal_query(store, raw, normalized)
@@ -2550,7 +2560,9 @@ local function rank_hybrid(store, cands, normalized, raw, exact_ids,
   for i = 1, limit do
     local id = cands[i]
     local sc = score_hybrid_tokens(store, id, q)
-    if exact_ids and exact_ids[id] then
+    if ordered_exact_ids and ordered_exact_ids[id] then
+      sc = boost_exact_order(sc)
+    elseif exact_ids and exact_ids[id] then
       sc = boost_exact_structure(sc)
     end
     scores[i] = sc
@@ -2889,9 +2901,116 @@ local function lookup_exact_structure(store, normalized, disabled_blocks)
   return ids
 end
 
+-- I 模式：一个音节最多展开多少个部件 token、最多尝试多少个组合。
+local MAX_TOKENS_PER_TERM = 16
+local MAX_EXACT_COMBINATIONS = 256
+local MAX_COMPONENT_FRONT = 256
+
+local function expand_term_tokens(store, term, pinyin_terms, limit)
+  local out, seen = {}, {}
+  local function push(t)
+    t = store:canon_token(t)
+    if not seen[t] and #out < limit then
+      seen[t] = true
+      out[#out + 1] = t
+    end
+  end
+
+  if pinyin_terms and is_ascii_alpha_only(term) then
+    local tokens = store.py_map[ascii_lower(term)]
+    if not tokens then return out end
+    for _, t in ipairs(tokens) do push(t) end
+    return out
+  end
+
+  local t = store:resolve_term(term)
+  if t ~= nil then push(t) end
+  return out
+end
+
+-- 把各音节的部件 token 做笛卡尔积，查顶层 IDS 多重集；I 模式额外记录
+-- token 顺序与候选 LEAVES 顺序完全一致的 id（例如 可 = 丁+口）。
+local function collect_exact_structures(store, normalized, pinyin_terms)
+  local choices = {}
+  for _, term in ipairs(normalized) do
+    local tokens = expand_term_tokens(store, term, pinyin_terms,
+                                      MAX_TOKENS_PER_TERM)
+    if #tokens == 0 then return {}, {} end
+    choices[#choices + 1] = tokens
+  end
+  if #choices == 0 then return {}, {} end
+
+  local exact, exact_seen, ordered = {}, {}, {}
+  local idx = {}
+  for i = 1, #choices do idx[i] = 1 end
+
+  for _ = 1, MAX_EXACT_COMBINATIONS do
+    local combo = {}
+    for i = 1, #choices do combo[i] = choices[i][idx[i]] end
+
+    local ids = store:lookup_leaf_structure(combo)
+    for _, id in ipairs(ids) do
+      if not exact_seen[id] then
+        exact_seen[id] = true
+        exact[#exact + 1] = id
+        local leaves = store:leaves(id)
+        if #leaves == #combo then
+          local same_order = true
+          for j = 1, #combo do
+            if store:canon_token(leaves[j]) ~= combo[j] then
+              same_order = false
+              break
+            end
+          end
+          if same_order then ordered[id] = true end
+        end
+      end
+    end
+
+    local pos = #choices
+    local done = false
+    while pos >= 1 do
+      idx[pos] = idx[pos] + 1
+      if idx[pos] <= #choices[pos] then break end
+      idx[pos] = 1
+      if pos == 1 then
+        done = true
+        break
+      end
+      pos = pos - 1
+    end
+    if done then break end
+  end
+  return exact, ordered
+end
+
+-- I 模式单音节完整读音：把该读音的部件本身排到候选最前面。
+local function collect_component_front(store, normalized, disabled_blocks)
+  local out = {}
+  if #normalized ~= 1 or not is_ascii_alpha_only(normalized[1]) then
+    return out
+  end
+  local tokens = store.py_map[ascii_lower(normalized[1])]
+  if not tokens then return out end
+
+  local seen = {}
+  for _, t in ipairs(tokens) do
+    local cp = store:token_cp_of(t)
+    local id = cp ~= 0 and store:id_of_cp(cp) or INVALID_ID
+    if id ~= INVALID_ID and not seen[id] then
+      seen[id] = true
+      if not (disabled_blocks and disabled_blocks[store:hot_block(id)]) then
+        out[#out + 1] = id
+        if #out >= MAX_COMPONENT_FRONT then break end
+      end
+    end
+  end
+  return out
+end
+
 local function search_by_leaves(store, leaves, codec, max_results,
                                 disabled_blocks, exclude_entries,
-                                allow_prefix)
+                                allow_prefix, pinyin_terms)
   local normalized = {}
   for _, raw in ipairs(leaves) do
     local n = normalize_component(store, raw, codec)
@@ -2954,18 +3073,65 @@ local function search_by_leaves(store, leaves, codec, max_results,
     end)
   end
 
-  local exact = lookup_exact_structure(store, normalized, disabled_blocks)
+  local exact, ordered_exact
+  if pinyin_terms then
+    exact, ordered_exact = collect_exact_structures(store, normalized, true)
+    if disabled_blocks then
+      local filtered = {}
+      for _, id in ipairs(exact) do
+        if not disabled_blocks[store:hot_block(id)] then
+          filtered[#filtered + 1] = id
+        end
+      end
+      exact = filtered
+    end
+  else
+    exact = lookup_exact_structure(store, normalized, disabled_blocks)
+  end
   exact = remove_excluded(store, exclude_entries, exact)
   local exact_set
   cands, exact_set = merge_exact_first(exact, cands)
+  if ordered_exact then
+    for id in pairs(ordered_exact) do
+      if not exact_set[id] then ordered_exact[id] = nil end
+    end
+  end
   local exact_count = 0
   for _ in pairs(exact_set) do exact_count = exact_count + 1 end
   local score_limit = 500
   if exact_count > 0 then
     score_limit = math.min(#cands, 500 + exact_count)
   end
+  local ordered_arg
+  if ordered_exact and next(ordered_exact) ~= nil then
+    ordered_arg = ordered_exact
+  end
   cands = rank_hybrid(store, cands, normalized, leaves,
-                      exact_count > 0 and exact_set or nil, score_limit)
+                      exact_count > 0 and exact_set or nil, ordered_arg,
+                      score_limit)
+
+  -- I 模式单音节完整读音：该读音的部件本身排在最前。
+  if pinyin_terms then
+    local front = collect_component_front(store, normalized, disabled_blocks)
+    if #front > 0 then
+      front = remove_excluded(store, exclude_entries, front)
+      local seen_front, with_front = {}, {}
+      for _, id in ipairs(front) do
+        if not seen_front[id] then
+          seen_front[id] = true
+          with_front[#with_front + 1] = id
+        end
+      end
+      for _, id in ipairs(cands) do
+        if not seen_front[id] then
+          seen_front[id] = true
+          with_front[#with_front + 1] = id
+        end
+      end
+      cands = with_front
+    end
+  end
+
   if #cands > max_results then
     local r = {}
     for i = 1, max_results do r[i] = cands[i] end
@@ -2992,7 +3158,7 @@ local function search_components(store, query, max_results, codec,
     return {}
   end
   local results = search_by_leaves(store, leaves, codec, max_results,
-                                   disabled_blocks, nil, true)
+                                   disabled_blocks, nil, true, true)
   cache_put(hybrid_cache, cache_key, results, 256)
   return results
 end

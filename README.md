@@ -299,13 +299,18 @@ ids_reverse:
   **不支持** `I木口` 这类汉字部件输入，出现非 ASCII 字符时直接返回空结果。
 - 查询按**部首读音**匹配：`Ikouhao` 会被切分为 `kou` + `hao`，检索同时包含
   「读音为 `kou` 的部件」和「读音为 `hao` 的部件」的字。
-- 支持重复读音计数：`Imumumu` 检索包含三个 `mu` 类部件的字（首选 `森`）。
+- 单音节完整读音优先显示该读音的部件本身：`Imu` 会先列出 `木`、`目`、`母`
+  等 `mu` 类部件，再列出包含这些部件的合体字。
+- 多音节读音优先显示顶层 IDS 序列完全匹配的字：例如 `Idingkou` 按
+  `ding` + `kou` 展开，`丁 + 口` 的 `可` 排在 `口 + 丁` 的 `叮` 前面。
+- 支持重复读音计数：`Imumumu` 检索包含三个 `mu` 类部件的字（首选 `森`）；
+  重复读音不触发单音节部件优先层。
 - 支持前缀码：`Im` 展开所有读音以 `m` 开头的部件；`Ish` 同理。
 - 与 O 模式共用 `ids_reverse/algebra`：全拼下直接写 `Ikouhao`；flypy 下写
   `Ikzhc`，而 `Ikouhao` 会被严格拒绝。
 - 单独的 `I` 只显示提示候选，由 filter 清空其他翻译器的候选。
 - 使用 `search_prefix`、`search_tag`、`search_tips`。
-- 检索结果按原始字形命中、结构分、字频排序，与 O 模式一致。
+- 检索结果按原始字形命中、精确结构（顺序匹配优先）、结构分、字频排序。
 
 ---
 
@@ -600,7 +605,9 @@ build/plugins/ids-reverse/ids_reverse_data_gen --source plugins/ids-reverse/data
 
 I 模式（部首拼音检字）：
 
-- `Ikouhao` → 包含读音 `kou` 与 `hao` 的部件，首选 `號`
+- `Imu` → 优先列出 `木`、`目`、`母` 等读音为 `mu` 的部件
+- `Idingkou` → 顶层 IDS 为 `丁 + 口` 的 `可` 优先，随后才是 `口 + 丁` 的 `叮`
+- `Ikouhao` → 包含读音 `kou` 与 `hao` 的部件，结果含 `號`
 - `Imumumu` → 包含三个 `mu` 类部件，首选 `森`
 - `Ishuigong` → 包含 `shui` 与 `gong` 类部件，如 `江`
 - `Ibibi` → 包含两个 `bi` 类部件，结果含 `比`

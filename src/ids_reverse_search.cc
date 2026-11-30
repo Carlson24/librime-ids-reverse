@@ -669,6 +669,7 @@ std::vector<uint32_t> RankHybridStrings(
     const std::vector<std::string>& normalized,
     const std::vector<std::string>& raw,
     const hash_set<uint32_t>* exact_ids,
+    const hash_set<uint32_t>* ordered_exact_ids,
     size_t score_limit) {
   std::map<std::string, int> user_atomics;
   std::vector<std::string> user_atomic_seq;
@@ -701,7 +702,9 @@ std::vector<uint32_t> RankHybridStrings(
   for (size_t i = 0; i < limit; ++i) {
     int64_t sc = ScoreHybridStrings(store, cands[i], norm_input, user_atomics,
                                     user_atomic_seq, &cache);
-    if (exact_ids && exact_ids->count(cands[i]))
+    if (ordered_exact_ids && ordered_exact_ids->count(cands[i]))
+      sc = BoostExactOrderScore(sc);
+    else if (exact_ids && exact_ids->count(cands[i]))
       sc = BoostExactStructureScore(sc);
     int literal_hits =
         literal.needed ? LiteralHits(store, cands[i], literal, &literal_cache)
@@ -731,6 +734,7 @@ std::vector<uint32_t> RankHybrid(IdsStore& store,
                                  const std::vector<std::string>& normalized,
                                  const std::vector<std::string>& raw,
                                  const hash_set<uint32_t>* exact_ids,
+                                 const hash_set<uint32_t>* ordered_exact_ids,
                                  size_t score_limit) {
   if (cands.size() <= 1 || normalized.empty())
     return cands;
@@ -738,7 +742,7 @@ std::vector<uint32_t> RankHybrid(IdsStore& store,
   QueryAtoms q;
   if (!BuildQueryAtoms(store, normalized, &q))
     return RankHybridStrings(store, std::move(cands), normalized, raw,
-                             exact_ids, score_limit);
+                             exact_ids, ordered_exact_ids, score_limit);
 
   LiteralQuery literal;
   BuildLiteralQuery(store, raw, &literal);
@@ -756,7 +760,9 @@ std::vector<uint32_t> RankHybrid(IdsStore& store,
   scored.reserve(limit);
   for (size_t i = 0; i < limit; ++i) {
     int64_t sc = ScoreHybridTokens(store, cands[i], q);
-    if (exact_ids && exact_ids->count(cands[i]))
+    if (ordered_exact_ids && ordered_exact_ids->count(cands[i]))
+      sc = BoostExactOrderScore(sc);
+    else if (exact_ids && exact_ids->count(cands[i]))
       sc = BoostExactStructureScore(sc);
     int literal_hits =
         literal.needed ? LiteralHits(store, cands[i], literal, &literal_cache)
@@ -985,6 +991,135 @@ void RemoveExcluded(IdsStore& store,
              ids->end());
 }
 
+// I 模式：一个音节最多展开多少个部件 token、最多尝试多少个组合。
+constexpr size_t kMaxTokensPerTerm = 16;
+constexpr size_t kMaxExactCombinations = 256;
+constexpr size_t kMaxComponentFront = 256;
+
+// 把一个查询项展开为用于结构匹配的 token。I 模式的 ASCII 音节查 PY 表，
+// 按数据中的部件优先级排列；O 模式的汉字部件仍走 ResolveTerm。
+std::vector<uint16_t> ExpandTermTokens(IdsStore& store,
+                                       const std::string& term,
+                                       bool pinyin_terms,
+                                       size_t limit) {
+  std::vector<uint16_t> out;
+  hash_set<uint16_t> seen;
+  auto push = [&](uint16_t t) {
+    t = store.CanonToken(t);
+    if (out.size() < limit && seen.insert(t).second)
+      out.push_back(t);
+  };
+
+  if (pinyin_terms && IsAsciiAlphaOnly(term)) {
+    auto it = store.py_map().find(AsciiLower(term));
+    if (it == store.py_map().end())
+      return out;
+    for (uint16_t t : it->second)
+      push(t);
+    return out;
+  }
+
+  uint16_t t = store.ResolveTerm(term);
+  if (t != kNoToken)
+    push(t);
+  return out;
+}
+
+// 把各音节的部件 token 做笛卡尔积，查顶层 IDS 多重集；I 模式额外记录
+// token 顺序与候选 LEAVES 顺序完全一致的 id（例如 可 = 丁+口）。
+void CollectExactStructures(IdsStore& store,
+                            const std::vector<std::string>& normalized,
+                            bool pinyin_terms,
+                            std::vector<uint32_t>* exact,
+                            hash_set<uint32_t>* ordered) {
+  if (normalized.empty())
+    return;
+
+  std::vector<std::vector<uint16_t>> choices;
+  choices.reserve(normalized.size());
+  for (const auto& term : normalized) {
+    std::vector<uint16_t> tokens =
+        ExpandTermTokens(store, term, pinyin_terms, kMaxTokensPerTerm);
+    if (tokens.empty())
+      return;
+    choices.push_back(std::move(tokens));
+  }
+
+  hash_set<uint32_t> exact_seen;
+  std::vector<size_t> idx(choices.size(), 0);
+  std::vector<uint16_t> combo;
+  combo.reserve(choices.size());
+
+  for (size_t emitted = 0; emitted < kMaxExactCombinations; ++emitted) {
+    combo.clear();
+    for (size_t i = 0; i < choices.size(); ++i)
+      combo.push_back(choices[i][idx[i]]);
+
+    for (uint32_t id : store.LookupLeafStructure(combo)) {
+      if (!exact_seen.insert(id).second)
+        continue;
+      exact->push_back(id);
+
+      if (!ordered)
+        continue;
+      const uint16_t* leaves = nullptr;
+      uint16_t n = 0;
+      store.Leaves(id, &leaves, &n);
+      if (n != combo.size())
+        continue;
+      bool same_order = true;
+      for (uint16_t j = 0; j < n; ++j) {
+        if (store.CanonToken(leaves[j]) != combo[j]) {
+          same_order = false;
+          break;
+        }
+      }
+      if (same_order)
+        ordered->insert(id);
+    }
+
+    // 最后一位变化最快；全部组合耗尽时提前退出。
+    size_t pos = choices.size();
+    while (pos > 0) {
+      --pos;
+      if (++idx[pos] < choices[pos].size())
+        break;
+      idx[pos] = 0;
+      if (pos == 0)
+        return;
+    }
+  }
+}
+
+// I 模式单音节完整读音：把该读音的部件本身排到候选最前面。
+std::vector<uint32_t> CollectComponentFront(
+    IdsStore& store,
+    const std::vector<std::string>& normalized,
+    const rime::hash_set<int>* disabled_blocks) {
+  std::vector<uint32_t> out;
+  if (normalized.size() != 1 || !IsAsciiAlphaOnly(normalized[0]))
+    return out;
+
+  auto it = store.py_map().find(AsciiLower(normalized[0]));
+  if (it == store.py_map().end())
+    return out;
+
+  hash_set<uint32_t> seen;
+  for (uint16_t t : it->second) {
+    uint32_t cp = store.TokenCp(t);
+    uint32_t id = cp ? store.IdOfCp(cp) : kInvalidId;
+    if (id == kInvalidId || !seen.insert(id).second)
+      continue;
+    if (disabled_blocks &&
+        disabled_blocks->count(static_cast<int>(store.Hot(id).block)))
+      continue;
+    out.push_back(id);
+    if (out.size() >= kMaxComponentFront)
+      break;
+  }
+  return out;
+}
+
 // 按部件叶子列表检索“包含这些部件”的字。
 // 普通多项检索与纯减法后的扩展检索共用，保证两者排序/过滤一致。
 std::vector<uint32_t> SearchByLeaves(IdsStore& store,
@@ -993,7 +1128,8 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
                                      size_t max_results,
                                      const rime::hash_set<int>* disabled_blocks,
                                      const ExcludeEntries& exclude_entries,
-                                     bool allow_prefix = false) {
+                                     bool allow_prefix = false,
+                                     bool pinyin_terms = false) {
   std::vector<std::string> normalized;
   for (const auto& raw : leaves) {
     std::string n = NormalizeComponent(raw, codec);
@@ -1070,19 +1206,25 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
   }
 
   // 顶层叶子多重集精确匹配：不依赖字频 head，也不受普通候选打分上限影响。
-  std::vector<uint16_t> struct_tokens;
-  bool struct_ok = true;
-  for (const auto& n : normalized) {
-    uint16_t t = store.ResolveTerm(n);
-    if (t == kNoToken) {
-      struct_ok = false;
-      break;
-    }
-    struct_tokens.push_back(t);
-  }
+  // I 模式先把拼音音节展开为部件 token，再查结构；O 模式继续按汉字部件查。
   std::vector<uint32_t> exact;
-  if (struct_ok)
-    exact = store.LookupLeafStructure(struct_tokens);
+  hash_set<uint32_t> ordered_exact;
+  if (pinyin_terms) {
+    CollectExactStructures(store, normalized, true, &exact, &ordered_exact);
+  } else {
+    std::vector<uint16_t> struct_tokens;
+    bool struct_ok = true;
+    for (const auto& n : normalized) {
+      uint16_t t = store.ResolveTerm(n);
+      if (t == kNoToken) {
+        struct_ok = false;
+        break;
+      }
+      struct_tokens.push_back(t);
+    }
+    if (struct_ok)
+      exact = store.LookupLeafStructure(struct_tokens);
+  }
   if (disabled_blocks) {
     exact.erase(std::remove_if(exact.begin(), exact.end(),
                                [&](uint32_t id) {
@@ -1101,6 +1243,14 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
     if (exact_set.insert(id).second)
       merged.push_back(id);
   }
+  if (!ordered_exact.empty()) {
+    for (auto it = ordered_exact.begin(); it != ordered_exact.end();) {
+      if (exact_set.count(*it))
+        ++it;
+      else
+        it = ordered_exact.erase(it);
+    }
+  }
   hash_set<uint32_t> seen = exact_set;
   for (uint32_t id : cands) {
     if (seen.insert(id).second)
@@ -1111,8 +1261,32 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
   size_t score_limit = 500;
   if (!exact_set.empty())
     score_limit = std::min<size_t>(cands.size(), 500 + exact_set.size());
-  cands = RankHybrid(store, std::move(cands), normalized, leaves,
-                     exact_set.empty() ? nullptr : &exact_set, score_limit);
+  cands =
+      RankHybrid(store, std::move(cands), normalized, leaves,
+                 exact_set.empty() ? nullptr : &exact_set,
+                 ordered_exact.empty() ? nullptr : &ordered_exact, score_limit);
+
+  // I 模式单音节完整读音：该读音的部件本身排在最前。
+  if (pinyin_terms) {
+    std::vector<uint32_t> front =
+        CollectComponentFront(store, normalized, disabled_blocks);
+    if (!front.empty()) {
+      RemoveExcluded(store, exclude_entries, &front);
+      hash_set<uint32_t> seen_front;
+      std::vector<uint32_t> with_front;
+      with_front.reserve(front.size() + cands.size());
+      for (uint32_t id : front) {
+        if (seen_front.insert(id).second)
+          with_front.push_back(id);
+      }
+      for (uint32_t id : cands) {
+        if (seen_front.insert(id).second)
+          with_front.push_back(id);
+      }
+      cands.swap(with_front);
+    }
+  }
+
   if (cands.size() > max_results)
     cands.resize(max_results);
   return cands;
@@ -1140,7 +1314,7 @@ std::vector<uint32_t> SearchComponents(
   if (leaves.empty())
     return {};
   return SearchByLeaves(store, leaves, codec, max_results, disabled_blocks, {},
-                        true);
+                        /*allow_prefix=*/true, /*pinyin_terms=*/true);
 }
 
 namespace {
