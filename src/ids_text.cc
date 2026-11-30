@@ -117,6 +117,19 @@ bool IsComponentChar(uint32_t cp) {
          (cp >= 0x30000 && cp <= 0x323AF);    // 扩展 G~H
 }
 
+bool HasHanChar(const std::string& text) {
+  size_t i = 0;
+  while (i < text.size()) {
+    size_t old = i;
+    uint32_t cp = DecodeNext(text, &i);
+    if (i == old)
+      ++i;
+    if (cp && IsComponentChar(cp))
+      return true;
+  }
+  return false;
+}
+
 bool IsComponentText(const std::string& text, size_t max_chars) {
   if (text.empty() || max_chars == 0 || HasWhitespace(text))
     return false;

@@ -73,6 +73,11 @@ void LoadReverseConfig(const rime::Ticket& ticket,
 // 当前输入是否以指定前缀开头且未处于 ascii 模式。
 bool IsReverseActive(rime::Context* ctx, const std::string& prefix);
 
+// O 模式当前 pending 是否为纯 ASCII 部件编码（异体字触发阶段除外）。
+// 这类输入交给普通 translator 生成部件/组词候选。
+bool IsComponentCodePending(const std::string& pending,
+                            const ReverseConfig& config);
+
 struct HybridState {
   std::vector<std::string> components;
   std::vector<std::string> codes;

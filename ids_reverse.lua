@@ -195,6 +195,18 @@ local function is_component_char(cp)
       or (cp >= 0x30000 and cp <= 0x323AF)
 end
 
+local function has_han_char(text)
+  local i, n = 0, #text
+  while i < n do
+    local old = i
+    local cp
+    cp, i = decode_next(text, i)
+    if i == old then i = old + 1 end
+    if cp ~= 0 and is_component_char(cp) then return true end
+  end
+  return false
+end
+
 local CANON_MAP = {
   ["氵"] = "⺡", ["水"] = "⺡", ["⺡"] = "⺡", ["氺"] = "⺡", ["灬"] = "⺣",
   ["火"] = "⺣", ["⺣"] = "⺣", ["亻"] = "⺅", ["人"] = "⺅", ["𠆢"] = "⺅",
@@ -3499,6 +3511,16 @@ local function is_reverse_active(ctx, prefix)
   return starts_with(ctx.input, prefix)
 end
 
+local function is_component_code_pending(pending, config)
+  if pending == "" then return false end
+  if pending:find("[\128-\255]") then return false end
+  if config.variant_trigger ~= ""
+     and ends_with(pending, config.variant_trigger) then
+    return false
+  end
+  return true
+end
+
 local function read_hybrid_state(ctx, prefix)
   local st = { components = {}, codes = {}, pending = "" }
   local prop = ctx:get_property(HYBRID_STATE_PROPERTY) or ""
@@ -3550,6 +3572,25 @@ local function retag_last_segment(ctx, env)
     sep.status = "kVoid"
   end
   ctx.input = ctx.input
+end
+
+local function shorten_last_component_char(st)
+  if #st.components == 0 or #st.codes == 0 then return false end
+  local component = st.components[#st.components]
+  local code = st.codes[#st.codes]
+  if component ~= code then return false end
+  local bytes = last_utf8_char_bytes(component)
+  if bytes == 0 or bytes >= #component then return false end
+  component = component:sub(1, #component - bytes)
+  st.components[#st.components] = component
+  st.codes[#st.codes] = component
+  return true
+end
+
+local function build_hybrid_input(config, codes)
+  local input = config.hybrid.prefix
+  for _, code in ipairs(codes) do input = input .. code .. "'" end
+  return input
 end
 
 local function has_variants(text)
@@ -3888,7 +3929,9 @@ local function processor_func(key_event, env)
         local is_multi_component =
             (ctype == "hanzi_component" or gtype == "hanzi_component")
             and utf8_length(cand.text) > 1
-        if is_result or is_multi_component then
+        local is_delegated =
+            is_component_code_pending(st.pending, env.config)
+        if is_result or is_multi_component or is_delegated then
           ctx:confirm_current_selection()
           return 1
         end
@@ -3923,13 +3966,22 @@ local function processor_func(key_event, env)
       end
       ctx:pop_input(pending_bytes)
     elseif #st.components > 0 then
-      local code_len = #st.codes[#st.codes]
-      st.components[#st.components] = nil
-      st.codes[#st.codes] = nil
-      save_hybrid_state(ctx, st.components, st.codes)
-      if not ctx.composition:empty() then ctx.composition:pop_back() end
-      ctx:pop_input(code_len + 1)
-      retag_last_segment(ctx, env)
+      if shorten_last_component_char(st) then
+        save_hybrid_state(ctx, st.components, st.codes)
+        if not ctx.composition:empty() then ctx.composition:pop_back() end
+        local input = build_hybrid_input(env.config, st.codes)
+        ctx.input = input
+        ctx.caret_pos = #input
+        retag_last_segment(ctx, env)
+      else
+        local code_len = #st.codes[#st.codes]
+        st.components[#st.components] = nil
+        st.codes[#st.codes] = nil
+        save_hybrid_state(ctx, st.components, st.codes)
+        if not ctx.composition:empty() then ctx.composition:pop_back() end
+        ctx:pop_input(code_len + 1)
+        retag_last_segment(ctx, env)
+      end
     else
       leave_o_mode(ctx)
       ctx:clear()
@@ -3993,10 +4045,8 @@ local function processor_func(key_event, env)
     local gtype = genuine and genuine.type or otype
     local is_result = otype == "ids_reverse" or otype == "hanzi_result"
                       or gtype == "ids_reverse" or gtype == "hanzi_result"
-    local is_single_component = (otype == "hanzi_component"
-                                 or gtype == "hanzi_component"
-                                 or is_component_expression(cand.text, 1))
-                                and utf8_length(cand.text) == 1
+    local is_single_component = utf8_length(cand.text) == 1
+                                and has_han_char(cand.text)
     if not is_result and not is_single_component then
       ctx:set_property(VARIANTS_PROPERTY, "")
       return 2
@@ -4058,7 +4108,7 @@ local function processor_func(key_event, env)
     elseif is_plus then ch = "+"
     elseif is_exclude then ch = "!"
     else ch = repr:sub(1, 1) end
-    if ch:match("^[A-Z]$") then ch = ascii_lower(ch) end
+    -- 保留大小写：大写可能是 wanxiang 等方案的辅助码，交给 translator。
     if ctx.caret_pos ~= #ctx.input then ctx.caret_pos = #ctx.input end
     if not ctx.composition:empty()
        and ctx.composition:back():has_tag(env.config.hybrid.tag) then
@@ -4243,113 +4293,6 @@ local function build_result_candidates(store, results, segment, pending,
   end
 end
 
-local function build_component_candidates(store, results, segment, config)
-  for _, id in ipairs(results) do
-    if not (config.disabled_blocks_enabled
-            and config.disabled_blocks[store:hot_block(id)]) then
-      local text = cp_to_utf8(store:cp_of_id(id))
-      local cand = Candidate("hanzi_component", segment.start, segment._end,
-                             text, "")
-      cand.quality = 100.0
-      yield(cand)
-    end
-  end
-end
-
-local function build_multi_component_candidates(store, tokens, segment, config,
-                                                ctx)
-  local per_token_limit = 4
-  local max_candidates = 40
-  local disabled = config.disabled_blocks_enabled and config.disabled_blocks
-                   or nil
-
-  local options = {}
-  for _, token in ipairs(tokens) do
-    local opts = {}
-    if not is_ascii_alpha_only(token) and utf8_length(token) == 1 then
-      local cp = decode_next(token, 0)
-      local id = cp ~= 0 and store:id_of_cp(cp) or INVALID_ID
-      if id == INVALID_ID then return end
-      if disabled and disabled[store:hot_block(id)] then return end
-      opts[1] = { text = token, rank = 0, freq = store:hot_freq(id) }
-    elseif store.valid_pinyins[token] then
-      -- Segment 解码出的标准拼音（不再当作输入码处理）。
-      local ids = get_pinyin_candidates(store, token, 80)
-      for _, id in ipairs(ids) do
-        if not (disabled and disabled[store:hot(id).block]) then
-          local cp = store:cp_of_id(id)
-          if cp ~= 0 then
-            opts[#opts + 1] = { text = cp_to_utf8(cp), rank = #opts,
-                                freq = store:hot(id).freq }
-            if #opts >= per_token_limit then break end
-          end
-        end
-      end
-    else
-      local ids = get_component_candidates(store, token,
-                                           get_codec(store, config), 80)
-      for _, id in ipairs(ids) do
-        if not (disabled and disabled[store:hot(id).block]) then
-          local cp = store:cp_of_id(id)
-          if cp ~= 0 then
-            opts[#opts + 1] = { text = cp_to_utf8(cp), rank = #opts,
-                                freq = store:hot(id).freq }
-            if #opts >= per_token_limit then break end
-          end
-        end
-      end
-    end
-    if #opts == 0 then return end
-    options[#options + 1] = opts
-  end
-
-  local function better(a, b)
-    if a.rank_sum ~= b.rank_sum then return a.rank_sum < b.rank_sum end
-    if a.freq_sum ~= b.freq_sum then return a.freq_sum > b.freq_sum end
-    return a.text < b.text
-  end
-
-  local combos = { { text = "", rank_sum = 0, freq_sum = 0 } }
-  for _, opts in ipairs(options) do
-    local next_combos = {}
-    for _, base in ipairs(combos) do
-      for _, opt in ipairs(opts) do
-        next_combos[#next_combos + 1] = {
-          text = base.text .. opt.text,
-          rank_sum = base.rank_sum + opt.rank,
-          freq_sum = base.freq_sum + opt.freq,
-        }
-      end
-    end
-    table.sort(next_combos, better)
-    if #next_combos > max_candidates * 4 then
-      local trimmed = {}
-      for i = 1, max_candidates * 4 do trimmed[i] = next_combos[i] end
-      next_combos = trimmed
-    end
-    combos = next_combos
-  end
-  table.sort(combos, better)
-
-  local limit = max_candidates
-  if config.max_results > 0 then
-    limit = math.min(limit, config.max_results)
-  end
-  local seen = {}
-  local emitted = 0
-  for _, combo in ipairs(combos) do
-    if emitted >= limit then break end
-    if combo.text ~= "" and not seen[combo.text] then
-      seen[combo.text] = true
-      local cand = Candidate("hanzi_component", segment.start, segment._end,
-                             combo.text, "多部件")
-      cand.quality = 0.0
-      yield(cand)
-      emitted = emitted + 1
-    end
-  end
-end
-
 local function build_variant_candidates(store, base_id, base, preedit, segment,
                                         config, ctx)
   local show_pinyin, show_ids, show_unicode, show_block = show_options(config, ctx)
@@ -4489,31 +4432,19 @@ local function query_hybrid(segment, env)
                                     and env.config.disabled_blocks or nil)
     build_result_candidates(store, results, segment, pending, env.config, ctx)
   elseif pending ~= "" and has_component then
-    local parsed = parse_pending_components(store, pending,
-                                            get_codec(store, env.config))
-    if parsed.valid and #parsed.tokens >= 2 then
-      build_multi_component_candidates(store, parsed.tokens, segment,
-                                       env.config, ctx)
-    elseif parsed.valid and #parsed.tokens == 1 then
-      if not is_ascii_alpha_only(parsed.tokens[1]) then
-        local cand = Candidate("hanzi_component", segment.start, segment._end,
-                               parsed.tokens[1], "")
-        cand.quality = 100.0
-        yield(cand)
-      else
-        local results = get_component_candidates(store, pending,
-                                                 get_codec(store, env.config), 80)
-        build_component_candidates(store, results, segment, env.config)
-      end
+    -- 纯 ASCII 部件编码交给普通 translator：单部件与多部件组词都由
+    -- 当前 schema 的词典/翻译器提供，不再使用 ids 内置候选。
+    if is_component_code_pending(pending, env.config) then return end
+    if utf8_length(pending) == 1 then
+      local cand = Candidate("hanzi_component", segment.start, segment._end,
+                             pending, "")
+      cand.quality = 100.0
+      yield(cand)
     elseif is_component_expression(pending) then
       local cand = Candidate("hanzi_component", segment.start, segment._end,
                              pending, "部件表达式")
       cand.quality = 100.0
       yield(cand)
-    else
-      local results = get_component_candidates(store, pending,
-                                               get_codec(store, env.config), 80)
-      build_component_candidates(store, results, segment, env.config)
     end
   end
 end
@@ -4555,6 +4486,23 @@ local function filter_func(input, env)
   if ctx.composition:empty() then return end
   local seg = ctx.composition:back()
   if not seg:has_tag("hanzi_component") and not seg:has_tag(RESULT_SEGMENT_TAG) then
+    return
+  end
+
+  local st = read_hybrid_state(ctx, env.config.hybrid.prefix)
+  if seg:has_tag("hanzi_component")
+     and is_component_code_pending(st.pending, env.config) then
+    local seen = {}
+    local scanned = 0
+    for cand in input:iter() do
+      scanned = scanned + 1
+      if scanned > 2000 then break end
+      if cand.text ~= "" and has_han_char(cand.text)
+         and not seen[cand.text] then
+        seen[cand.text] = true
+        yield(cand)
+      end
+    end
     return
   end
 
@@ -4625,7 +4573,9 @@ M._internal = {
   parse_pending_components = parse_pending_components,
   evaluate_rpn_expression = evaluate_rpn_layers,
   is_component_expression = is_component_expression,
-  build_multi_component_candidates = build_multi_component_candidates,
+  is_component_code_pending = is_component_code_pending,
+  has_han_char = has_han_char,
+  shorten_last_component_char = shorten_last_component_char,
   build_variant_candidates = build_variant_candidates,
   clear_query_caches = clear_query_caches,
   load_config = load_config,

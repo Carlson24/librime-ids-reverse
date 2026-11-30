@@ -116,6 +116,30 @@ void RetagLastSegmentForTranslation(Context* ctx, const ReverseConfig& config) {
   ctx->set_input(ctx->input());
 }
 
+// 多字候选作为一层组件保存；退格时先从层内删除最后一个 UTF-8 字符。
+bool ShortenLastComponentChar(HybridState* st) {
+  if (!st || st->components.empty() || st->codes.empty())
+    return false;
+  std::string& component = st->components.back();
+  std::string& code = st->codes.back();
+  if (component != code)
+    return false;
+  size_t bytes = LastUtf8CharBytes(component);
+  if (bytes == 0 || bytes >= component.size())
+    return false;
+  component.resize(component.size() - bytes);
+  code = component;
+  return true;
+}
+
+std::string BuildHybridInput(const ReverseConfig& config,
+                             const std::vector<std::string>& codes) {
+  std::string input = config.hybrid.prefix;
+  for (const auto& code : codes)
+    input += code + "'";
+  return input;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -430,7 +454,8 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
       return rime::kAccepted;
     }
     // 多字部件候选或结果候选：回车直接确认当前候选。
-    // 单字部件仍保留“把编码作为一个部件”的旧行为。
+    // 委托 translator 的部件编码也确认当前候选；单字部件仍保留
+    // “把编码作为一个部件”的旧行为。
     if (ctx->HasMenu()) {
       an<Candidate> cand = ctx->GetSelectedCandidate();
       if (cand) {
@@ -443,7 +468,8 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
         bool is_multi_component =
             (type == "hanzi_component" || genuine_type == "hanzi_component") &&
             Utf8Length(cand->text()) > 1;
-        if (is_result || is_multi_component) {
+        bool is_delegated = IsComponentCodePending(st.pending, config_);
+        if (is_result || is_multi_component || is_delegated) {
           ctx->ConfirmCurrentSelection();
           return rime::kAccepted;
         }
@@ -480,14 +506,24 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
       }
       ctx->PopInput(pending_bytes);
     } else if (!st.components.empty()) {
-      const size_t code_len = st.codes.back().size();
-      st.components.pop_back();
-      st.codes.pop_back();
-      SaveHybridState(ctx, st.components, st.codes);
-      if (!ctx->composition().empty())
-        ctx->composition().pop_back();
-      ctx->PopInput(code_len + 1);
-      RetagLastSegmentForTranslation(ctx, config_);
+      if (ShortenLastComponentChar(&st)) {
+        SaveHybridState(ctx, st.components, st.codes);
+        if (!ctx->composition().empty())
+          ctx->composition().pop_back();
+        std::string input = BuildHybridInput(config_, st.codes);
+        ctx->set_input(input);
+        ctx->set_caret_pos(input.size());
+        RetagLastSegmentForTranslation(ctx, config_);
+      } else {
+        const size_t code_len = st.codes.back().size();
+        st.components.pop_back();
+        st.codes.pop_back();
+        SaveHybridState(ctx, st.components, st.codes);
+        if (!ctx->composition().empty())
+          ctx->composition().pop_back();
+        ctx->PopInput(code_len + 1);
+        RetagLastSegmentForTranslation(ctx, config_);
+      }
     } else {
       ctx->Clear();
     }
@@ -560,9 +596,9 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
         outer_type == "ids_reverse" || outer_type == "hanzi_result" ||
         genuine_type == "ids_reverse" || genuine_type == "hanzi_result";
     // 单字部件候选也允许直接查异体字，例如 O葵/。
-    bool is_single_component = (outer_type == "hanzi_component" ||
-                                genuine_type == "hanzi_component") &&
-                               Utf8Length(cand->text()) == 1;
+    // O 模式部件候选来自普通 translator，因此不再限定 hanzi_component 类型。
+    bool is_single_component =
+        Utf8Length(cand->text()) == 1 && HasHanChar(cand->text());
     if (!is_result && !is_single_component) {
       ctx->set_property(kVariantsProperty, "");
       return rime::kNoop;
@@ -635,8 +671,7 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
       ch = '+';
     else if (is_exclude)
       ch = '!';
-    if (ch >= 'A' && ch <= 'Z')
-      ch = static_cast<char>(ch - 'A' + 'a');
+    // 保留大小写：大写可能是 wanxiang 等方案的辅助码，交给 translator。
     if (ctx->caret_pos() != ctx->input().size())
       ctx->set_caret_pos(ctx->input().size());
     if (!ctx->composition().empty() &&
@@ -750,8 +785,12 @@ namespace {
 
 class HybridFilterTranslation : public rime::PrefetchTranslation {
  public:
-  HybridFilterTranslation(an<rime::Translation> translation, Context* ctx)
-      : PrefetchTranslation(translation), ctx_(ctx) {}
+  HybridFilterTranslation(an<rime::Translation> translation,
+                          Context* ctx,
+                          bool delegated_component)
+      : PrefetchTranslation(translation),
+        ctx_(ctx),
+        delegated_component_(delegated_component) {}
 
   an<Candidate> Peek() override {
     if (exhausted())
@@ -782,6 +821,12 @@ class HybridFilterTranslation : public rime::PrefetchTranslation {
         continue;
       }
       translation_->Next();
+      if (delegated_component_) {
+        const std::string& text = next->text();
+        if (!text.empty() && HasHanChar(text) && seen_.insert(text).second)
+          cache_.push_back(next);
+        continue;
+      }
       an<Candidate> genuine = Candidate::GetGenuineCandidate(next);
       const std::string& type = genuine ? genuine->type() : next->type();
       if (type == "ids_reverse" || type == "hanzi_result" ||
@@ -807,6 +852,7 @@ class HybridFilterTranslation : public rime::PrefetchTranslation {
 
  private:
   Context* ctx_;
+  bool delegated_component_ = false;
   std::set<std::string> seen_;
 };
 
@@ -855,7 +901,10 @@ an<rime::Translation> IdsReverseFilter::Apply(an<rime::Translation> translation,
   if (!seg.HasTag("hanzi_component") && !seg.HasTag(kResultSegmentTag))
     return New<rime::FifoTranslation>();
 
-  return New<HybridFilterTranslation>(translation, ctx);
+  HybridState st = ReadHybridState(ctx, config_.hybrid.prefix);
+  bool delegated_component = seg.HasTag("hanzi_component") &&
+                             IsComponentCodePending(st.pending, config_);
+  return New<HybridFilterTranslation>(translation, ctx, delegated_component);
 }
 
 }  // namespace ids_reverse

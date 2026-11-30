@@ -9,6 +9,9 @@ schema:
   author: "librime-ids-reverse"
   description: |
     C++ 原生部件检字：I 模式部首拼音检字 + O 模式混合检字。
+    O 模式的部件候选复用当前 schema 的普通 translator；挂载到带词典的方案时
+    请参考 attach.patch.yaml。本独立示例只有 echo_translator，因此 O 模式
+    不会产生部件候选。
 
 switches:
   - name: ascii_mode

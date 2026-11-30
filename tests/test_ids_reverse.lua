@@ -331,50 +331,32 @@ ok(#qian_variants == 1 and qian_variants[1] == yu_id, "芌 的异体字包含 �
 local yu_variants = store:variants(yu_id)
 ok(#yu_variants >= 2, "芋 有多个异体字")
 
--- 多部件组合候选
-local saved_candidate = _G.Candidate
-local saved_yield = _G.yield
-_G.Candidate = function(typ, start_pos, end_pos, text, comment)
-  return { type = typ, start = start_pos, _end = end_pos, text = text,
-           comment = comment }
-end
-local emitted = {}
-_G.yield = function(cand) emitted[#emitted + 1] = cand end
-local cfg = {
-  max_results = 60,
-  disabled_blocks_enabled = false,
-  disabled_blocks = {},
-  algebra = {},
-}
-I.build_multi_component_candidates(store, { "mu", "kou" },
-                                   { start = 0, _end = 5 }, cfg, nil)
-local combo = {}
-for i, cand in ipairs(emitted) do combo[i] = cand.text end
-local combo_text = table.concat(combo, " ")
-ok(contains(combo_text, "木口"), "Omukou 生成 木口 组合候选")
+-- O 模式部件编码委托普通 translator
+local pending_cfg = { variant_trigger = "/" }
+ok(I.is_component_code_pending("mu", pending_cfg), "O mu 委托 translator")
+ok(I.is_component_code_pending("mukou", pending_cfg),
+   "O mukou 委托 translator")
+ok(I.is_component_code_pending("niRX", pending_cfg),
+   "O niRX 委托 translator")
+ok(not I.is_component_code_pending("木木", pending_cfg),
+   "O 汉字表达式不委托")
+ok(not I.is_component_code_pending("mu/", pending_cfg),
+   "O 异体字查询不委托")
 
-emitted = {}
-local flypy_cfg = {
-  max_results = 60,
-  disabled_blocks_enabled = false,
-  disabled_blocks = {},
-  algebra = flypy_rules,
-}
-I.build_multi_component_candidates(store, flypy:segment("mukz"),
-                                   { start = 0, _end = 4 }, flypy_cfg, nil)
-combo = {}
-for i, cand in ipairs(emitted) do combo[i] = cand.text end
-combo_text = table.concat(combo, " ")
-ok(contains(combo_text, "木口"), "flypy mukz 生成 木口 组合候选")
+ok(I.has_han_char("木") and I.has_han_char("木口"),
+   "候选含汉字判断")
+ok(not I.has_han_char("abc") and not I.has_han_char("123"),
+   "纯 ASCII 候选被过滤")
 
-emitted = {}
-I.build_multi_component_candidates(store, { "mu", "mu" },
-                                   { start = 0, _end = 4 }, cfg, nil)
-combo = {}
-for i, cand in ipairs(emitted) do combo[i] = cand.text end
-combo_text = table.concat(combo, " ")
-ok(contains(combo_text, "木木"), "Omumu 生成 木木 组合候选")
-_G.Candidate = saved_candidate
-_G.yield = saved_yield
+local layer = { components = { "木口" }, codes = { "木口" } }
+ok(I.shorten_last_component_char(layer)
+   and layer.components[1] == "木" and layer.codes[1] == "木",
+   "多字组件退格逐字回退")
+layer = { components = { "木" }, codes = { "木" } }
+ok(not I.shorten_last_component_char(layer),
+   "单字组件走整层删除")
+layer = { components = { "木口" }, codes = { "mukou" } }
+ok(not I.shorten_last_component_char(layer),
+   "component/code 不一致时不逐字回退")
 
 print(string.format("全部通过：%d 项", passed))

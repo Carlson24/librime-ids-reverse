@@ -30,7 +30,7 @@ Chinese; preserve that.
 | `src/ids_reverse_composer.{h,cc}` | `IdsReverseProcessor`, `IdsReverseSegmentor`, `IdsReverseFilter`; all key handling. |
 | `src/ids_reverse_input.{h,cc}` | `InputCodec`: apply `ids_reverse/algebra` to the toneless pinyin syllabary, segment input codes, exact/prefix lookup. |
 | `src/ids_reverse_translator.{h,cc}` | Translator, I-mode code search, O-mode candidate construction. |
-| `src/ids_reverse_search.{h,cc}` | I-mode `SearchComponents`, O-mode `SearchHybrid` (RPN add/subtract/exclude algebra), component candidates. |
+| `src/ids_reverse_search.{h,cc}` | I-mode `SearchComponents`, O-mode `SearchHybrid` (RPN add/subtract/exclude algebra). |
 | `ids_reverse.lua` | Whole Lua implementation; exports `processor`/`segmentor`/`translator`/`filter` and `_internal` for tests. |
 | `data/` | Python/Lua generator, raw input tables, generated derived tables, ignored outputs. |
 | `data/pinyin_readings.txt` | pypinyin 0.55.0 derived tone/normal readings used by the C++ builder. |
@@ -242,29 +242,33 @@ the input against the prefix and codes and returns the uncommitted `pending`
 text; `SaveHybridState` writes it back.
 
 There is **no direct Chinese-character input** in O mode: Chinese characters
-enter the composition only when a pinyin/code candidate is selected. A
-selected component replaces its pinyin code in the input and is stored as both
-`component` and `code` (so the preedit shows `Oshao` → `O少`). Components picked
-as a multi-character combo are stored as one layer; Backspace removes
-`len(code) + 1` bytes (the code plus its following quote).
+enter the composition only when a candidate from the normal translator is
+selected. A selected component replaces its pinyin code in the input and is
+stored as both `component` and `code` (so the preedit shows `Oshao` → `O少`).
+Components picked as a multi-character candidate are stored as one layer;
+Backspace first shortens that layer by one UTF-8 character, then removes the
+whole layer (code plus its following quote) once it is a single character.
 
-- **Processor**: Return confirms result/multi-char candidates or turns a pending
-  code into a component; Backspace removes pending text or the last state layer;
-  `1`–`6` and `;` select; space confirms; `/` starts a variant query;
-  `Shift+V` replaces the preedit character with the selected variant;
-  letters are pushed as input; `-`/`+`/`!` are committed as postfix operator
-  layers when the stack has enough operands. Parentheses are ignored. After
-  deleting a state layer it re-tags the last retained segment as a hybrid result
-  segment and forces a recompose, so the candidate list refreshes instead of
-  going stale. `select_notifier` temporarily disables `_auto_commit` and commits
-  result candidates itself.
+- **Processor**: Return confirms the highlighted candidate when a menu exists,
+  otherwise turns a pending code into a component; Backspace removes pending
+  text, shortens a multi-character layer by one character, or removes the last
+  state layer; `1`–`6` and `;` select; space confirms; `/` starts a variant
+  query; `Shift+V` replaces the preedit character with the selected variant;
+  letters are pushed as input **without lowercasing**, so uppercase auxiliary
+  codes reach the normal translator; `-`/`+`/`!` are committed as postfix
+  operator layers when the stack has enough operands. Parentheses are ignored.
+  After deleting/shortening state it re-tags the last retained segment as a
+  hybrid result segment and forces a recompose. `select_notifier` temporarily
+  disables `_auto_commit` and commits result candidates itself.
 - **Segmentor**: emits the prefix segment, confirmed component segments, and a
   pending `hanzi_component` segment; operators get confirmed segments.
 - **Translator** (`QueryHybrid`), in order: variant-result stage, variant query,
-  results for selected components, pending multi-syllable/multi-character
-  candidates, single-component candidates, raw component expressions.
-- **Filter**: drops non-plugin candidates, deduplicates component expressions,
-  and scans at most 2000 candidates to avoid walking huge dictionaries.
+  results for selected components, raw Chinese component expressions. Pure-ASCII
+  pending codes are delegated to the normal translator and produce no ids
+  candidates.
+- **Filter**: for pure-ASCII `hanzi_component` stages it passes through normal
+  translator candidates that contain a Han/component character, deduplicates
+  them, and scans at most 2000. Result stages still keep only ids candidates.
 - **Search**: `SearchHybrid` always evaluates the state layers as RPN. Operands
   are pushed first, `+`/`-` combine the top two values, and postfix `!` moves the
   top value to the exclusion list. A non-operator layer is one operand: ASCII is
@@ -296,7 +300,9 @@ Variants use the properties `ids_reverse_variants` (base character) and
   or bitmap above the `4 * cnt == bitmap size` break-even point).
 - `PY` / `TOKENS`: pinyin-to-component and component token tables.
 - `PY_CHAR` (section 20, required): toneless pinyin -> all character ids,
-  including heteronyms, sorted by frequency; feeds O-mode component candidates.
+  including heteronyms, sorted by frequency. Retained in the data format but no
+  longer used by O-mode runtime component candidates; those come from the normal
+  translator.
 - `COLD_IDX` (4 bytes per character): offset into `COLD` for pinyin/IDS text.
 - `VAR_OFF` / `VAR`: sparse variant index (bitmap + offsets for characters with
   variants); `TOK_CANON` / `ATOMIC_SET`: precomputed sets.
@@ -323,7 +329,8 @@ one changed. Applies to:
 - Config keys, defaults, and fallback rules.
 - Input code segmentation and `InputCodec` behavior (C++ `rime::Projection`,
   Lua spelling-algebra engine).
-- O-mode component candidate sources, `PY_CHAR` exact/prefix rules, and limits.
+- O-mode component delegation to the normal translator, Han-only candidate
+  filtering, and per-character Backspace shortening.
 - Query parsing, matching, scoring, and result limits.
 - Candidate types (`ids_reverse`, `hanzi_result`, `hanzi_component`), text,
   preedit, comments, and quality.

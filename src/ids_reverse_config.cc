@@ -204,6 +204,21 @@ bool IsReverseActive(Context* ctx, const std::string& prefix) {
   return StartsWith(ctx->input(), prefix);
 }
 
+bool IsComponentCodePending(const std::string& pending,
+                            const ReverseConfig& config) {
+  if (pending.empty())
+    return false;
+  for (unsigned char c : pending) {
+    if (c >= 0x80)
+      return false;
+  }
+  if (!config.variant_trigger.empty() &&
+      EndsWith(pending, config.variant_trigger)) {
+    return false;
+  }
+  return true;
+}
+
 HybridState ReadHybridState(Context* ctx, const std::string& prefix) {
   HybridState st;
   if (!ctx)

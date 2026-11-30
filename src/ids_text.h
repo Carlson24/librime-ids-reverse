@@ -21,6 +21,8 @@ bool HasWhitespace(const std::string& s);
 
 // 是否为可用作 IDS 部件的汉字/部首/笔画字符。
 bool IsComponentChar(uint32_t cp);
+// 文本是否至少包含一个汉字/汉字部件字符。
+bool HasHanChar(const std::string& text);
 // 是否为 1~max_chars 个部件字符组成的文本（不允许空白、ASCII、标点）。
 bool IsComponentText(const std::string& text, size_t max_chars = 8);
 // 部件表达式：部件字符，以及 + / - / ! 运算符。
