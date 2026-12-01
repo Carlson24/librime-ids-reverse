@@ -335,15 +335,6 @@ end
 -- IDS4 数据读取
 -- ---------------------------------------------------------------------------
 
-local function read_file(path)
-  local f, err = io.open(path, "rb")
-  if not f then return nil, err end
-  local data = f:read("a")
-  f:close()
-  if not data or data == "" then return nil, "empty file" end
-  return data
-end
-
 local function rd16(blob, off)
   return (string.unpack("<I2", blob, off + 1))
 end
@@ -424,18 +415,215 @@ local function array_format(cache, n, unit)
   return fmt
 end
 
-local function read_token_array(blob, off)
-  local n = rd16(blob, off)
+local Store = {}
+Store.__index = Store
+
+local PAGE_SIZE = 4096
+local PAGE_SHIFT = 12
+local PAGE_MASK = 4095
+local MAX_PAGES = 512
+
+function Store:get_page(pidx)
+  local page = self.pages[pidx]
+  if page then return page end
+  local ring = self.page_ring
+  if #ring >= MAX_PAGES then
+    local pos = self.page_ring_pos
+    local evict = ring[pos]
+    if evict ~= nil then self.pages[evict] = nil end
+    ring[pos] = pidx
+    self.page_ring_pos = (pos % MAX_PAGES) + 1
+  else
+    ring[#ring + 1] = pidx
+  end
+  self.fh:seek("set", pidx * PAGE_SIZE)
+  page = self.fh:read(PAGE_SIZE) or ""
+  self.pages[pidx] = page
+  return page
+end
+
+function Store:read_slice(off, len)
+  if len <= 0 then return "" end
+  if len <= PAGE_SIZE then
+    local p1 = off >> PAGE_SHIFT
+    local p2 = (off + len - 1) >> PAGE_SHIFT
+    local poff = off & PAGE_MASK
+    if p1 == p2 then
+      return self:get_page(p1):sub(poff + 1, poff + len)
+    elseif p2 == p1 + 1 then
+      local first_part = self:get_page(p1):sub(poff + 1)
+      local rem = len - #first_part
+      if rem <= 0 then return first_part:sub(1, len) end
+      return first_part .. self:get_page(p2):sub(1, rem)
+    end
+  end
+  self.fh:seek("set", off)
+  return self.fh:read(len) or ""
+end
+
+function Store:rd8(off)
+  local page = self:get_page(off >> PAGE_SHIFT)
+  return page:byte((off & PAGE_MASK) + 1) or 0
+end
+
+function Store:rd16(off)
+  local p1 = off >> PAGE_SHIFT
+  local p2 = (off + 1) >> PAGE_SHIFT
+  if p1 == p2 then
+    return (string.unpack("<I2", self:get_page(p1), (off & PAGE_MASK) + 1))
+  end
+  return (string.unpack("<I2", self:read_slice(off, 2), 1))
+end
+
+function Store:rd32(off)
+  local p1 = off >> PAGE_SHIFT
+  local p2 = (off + 3) >> PAGE_SHIFT
+  if p1 == p2 then
+    return (string.unpack("<I4", self:get_page(p1), (off & PAGE_MASK) + 1))
+  end
+  return (string.unpack("<I4", self:read_slice(off, 4), 1))
+end
+
+function Store:rd64(off)
+  local p1 = off >> PAGE_SHIFT
+  local p2 = (off + 7) >> PAGE_SHIFT
+  if p1 == p2 then
+    return (string.unpack("<I8", self:get_page(p1), (off & PAGE_MASK) + 1))
+  end
+  return (string.unpack("<I8", self:read_slice(off, 8), 1))
+end
+
+function Store:unpack_at(fmt, off, byte_len)
+  local p1 = off >> PAGE_SHIFT
+  local p2 = (off + byte_len - 1) >> PAGE_SHIFT
+  if p1 == p2 then
+    return string.unpack(fmt, self:get_page(p1), (off & PAGE_MASK) + 1)
+  end
+  return string.unpack(fmt, self:read_slice(off, byte_len), 1)
+end
+
+function Store:read_token_array(off)
+  local n = self:rd16(off)
+  if n == 0 then return {} end
+  local slice = self:read_slice(off + 2, n * 2)
+  if n <= 256 then
+    local values = { string.unpack(array_format(TOKEN_ARRAY_FORMAT, n, "I2"),
+                                   slice, 1) }
+    values[n + 1] = nil
+    return values
+  end
   local out = {}
-  if n == 0 then return out end
-  local values = { string.unpack(array_format(TOKEN_ARRAY_FORMAT, n, "I2"),
-                                 blob, off + 3) }
-  for i = 1, n do out[i] = values[i] end
+  local pos, rem, k = 0, n, 0
+  while rem > 0 do
+    local batch = rem < 256 and rem or 256
+    local vals = { string.unpack(array_format(TOKEN_ARRAY_FORMAT, batch, "I2"),
+                                 slice, pos + 1) }
+    for i = 1, batch do
+      k = k + 1
+      out[k] = vals[i]
+    end
+    pos = pos + batch * 2
+    rem = rem - batch
+  end
   return out
 end
 
-local Store = {}
-Store.__index = Store
+function Store:decode_u32_array(off, n)
+  local ids = {}
+  if n <= 0 then return ids end
+  local slice = self:read_slice(off, n * 4)
+  local pos, rem, k = 0, n, 0
+  while rem > 0 do
+    local batch = rem < 256 and rem or 256
+    local vals = { string.unpack(array_format(U32_ARRAY_FORMAT, batch, "I4"),
+                                 slice, pos + 1) }
+    for i = 1, batch do
+      k = k + 1
+      ids[k] = vals[i]
+    end
+    pos = pos + batch * 4
+    rem = rem - batch
+  end
+  return ids
+end
+
+function Store:close()
+  if self.fh then
+    self.fh:close()
+    self.fh = nil
+  end
+  self.pages = {}
+  self.page_ring = {}
+  self.hot_blob = nil
+  self.leaves_blob = nil
+  self.atoms_blob = nil
+  self.leaf_struct_blob = nil
+end
+
+function Store:ensure_hot_blob()
+  local hb = self.hot_blob
+  if hb then return hb end
+  local sec = self.sections[SEC_HOT]
+  self.fh:seek("set", sec.off)
+  hb = self.fh:read(sec.len) or ""
+  self.hot_blob = hb
+  return hb
+end
+
+function Store:ensure_leaves_blob()
+  local lb = self.leaves_blob
+  if lb then return lb end
+  local sec = self.sections[SEC_LEAVES]
+  self.fh:seek("set", sec.off)
+  lb = self.fh:read(sec.len) or ""
+  self.leaves_blob = lb
+  return lb
+end
+
+function Store:ensure_atoms_blob()
+  local ab = self.atoms_blob
+  if ab then return ab end
+  local sec = self.sections[SEC_ATOMS]
+  self.fh:seek("set", sec.off)
+  ab = self.fh:read(sec.len) or ""
+  self.atoms_blob = ab
+  return ab
+end
+
+function Store:ensure_leaf_struct_blob()
+  local lsb = self.leaf_struct_blob
+  if lsb then return lsb end
+  local sec = self.sections[SEC_LEAF_STRUCT]
+  self.fh:seek("set", sec.off)
+  lsb = self.fh:read(sec.len) or ""
+  self.leaf_struct_blob = lsb
+  return lsb
+end
+
+local function unpack_blob_tokens(blob, off)
+  local n = rd16(blob, off)
+  if n == 0 then return {} end
+  if n <= 256 then
+    local values = { string.unpack(array_format(TOKEN_ARRAY_FORMAT, n, "I2"),
+                                   blob, off + 3) }
+    values[n + 1] = nil
+    return values
+  end
+  local out = {}
+  local pos, rem, k = off + 2, n, 0
+  while rem > 0 do
+    local batch = rem < 256 and rem or 256
+    local vals = { string.unpack(array_format(TOKEN_ARRAY_FORMAT, batch, "I2"),
+                                 blob, pos + 1) }
+    for i = 1, batch do
+      k = k + 1
+      out[k] = vals[i]
+    end
+    pos = pos + batch * 2
+    rem = rem - batch
+  end
+  return out
+end
 
 local function is_absolute_path(path)
   return path:sub(1, 1) == "/" or path:sub(1, 1) == "\\"
@@ -465,21 +653,29 @@ local function resolve_data_path(filename)
 end
 
 function Store.load(path, custom_path)
-  local blob, err = read_file(path)
-  if not blob then return nil, err or ("cannot open " .. path) end
-  if #blob < 32 or blob:sub(1, 4) ~= "IDS4" then
+  local fh, err = io.open(path, "rb")
+  if not fh then return nil, err or ("cannot open " .. path) end
+  local file_size = fh:seek("end") or 0
+  fh:seek("set", 0)
+  local hdr = fh:read(32)
+  if not hdr or #hdr < 32 or hdr:sub(1, 4) ~= "IDS4" then
+    fh:close()
     return nil, "invalid IDS4 file"
   end
 
   local self = setmetatable({}, Store)
   self.path = path
   self.custom_path = custom_path
-  self.blob = blob
-  self.size = #blob
+  self.fh = fh
+  self.size = file_size
+  self.pages = {}
+  self.page_ring = {}
+  self.page_ring_pos = 1
 
   local magic, version, flags, max_cp, num_chars, nkeys, nsec =
-      string.unpack("<c4HHIIII", blob, 1)
+      string.unpack("<c4HHIIII", hdr, 1)
   if version ~= 4 then
+    self:close()
     return nil, "old IDS4 data (version " .. tostring(version) ..
                 "), please regenerate ids_data.bin"
   end
@@ -491,10 +687,21 @@ function Store.load(path, custom_path)
   self.num_tokens = 0
   self.sections = {}
 
-  if #blob < 32 + nsec * 24 then return nil, "truncated section table" end
+  if file_size < 32 + nsec * 24 then
+    self:close()
+    return nil, "truncated section table"
+  end
+  local sec_buf = fh:read(nsec * 24)
+  if not sec_buf or #sec_buf < nsec * 24 then
+    self:close()
+    return nil, "truncated section table"
+  end
   for i = 0, nsec - 1 do
-    local type, pad, off, len = string.unpack("<I4I4I8I8", blob, 33 + i * 24)
-    if off + len > #blob or off > #blob then return nil, "bad section" end
+    local type, pad, off, len = string.unpack("<I4I4I8I8", sec_buf, 1 + i * 24)
+    if off + len > file_size or off > file_size then
+      self:close()
+      return nil, "bad section"
+    end
     self.sections[type] = { off = off, len = len }
   end
 
@@ -504,7 +711,10 @@ function Store.load(path, custom_path)
     SEC_KEY_REC, SEC_LEAF_STRUCT,
   }
   for _, t in ipairs(required) do
-    if not self.sections[t] then return nil, "missing section " .. t end
+    if not self.sections[t] then
+      self:close()
+      return nil, "missing section " .. t
+    end
   end
 
   self.cp2id_off = self.sections[SEC_CP2ID].off
@@ -521,6 +731,7 @@ function Store.load(path, custom_path)
     self.var_mask_off = self.sections[SEC_VAR_OFF].off
     self.var_mask_words = (self.num_chars + 31) >> 5
     if self.sections[SEC_VAR_OFF].len < self.var_mask_words * 4 then
+      self:close()
       return nil, "bad VAR_OFF section"
     end
     self.var_off_off = self.var_mask_off + self.var_mask_words * 4
@@ -535,21 +746,29 @@ function Store.load(path, custom_path)
     self.atomic_set_off = self.sections[SEC_ATOMIC_SET].off
   end
   self.leaf_struct_off = self.sections[SEC_LEAF_STRUCT].off
-  self.leaf_struct_count = rd32(blob, self.leaf_struct_off)
+  self.leaf_struct_count = self:rd32(self.leaf_struct_off)
   if 4 + self.leaf_struct_count * 8 > self.sections[SEC_LEAF_STRUCT].len then
+    self:close()
     return nil, "bad LEAF_STRUCT section"
   end
 
   self.hot_cache = {}
+  self.hot_cache_n = 0
   self.literal_token_cache = {}
   self.cold_cache = {}
+  self.cold_cache_n = 0
   self.leaves_cache = {}
+  self.leaves_cache_n = 0
   self.atoms_cache = {}
+  self.atoms_cache_n = 0
   self.variants_cache = {}
+  self.term_words_cache = {}
+  self.term_words_cache_n = 0
 
   self:parse_tokens()
   self:parse_py()
   if not self:parse_py_char() then
+    self:close()
     return nil, "bad PY_CHAR section"
   end
   self:parse_key_recs()
@@ -563,28 +782,26 @@ end
 
 function Store:id_of_cp(cp)
   if cp == 0 or cp >= self.max_cp then return INVALID_ID end
-  local v = rd32(self.blob, self.cp2id_off + cp * 4)
+  local v = self:rd32(self.cp2id_off + cp * 4)
   if v == 0 then return INVALID_ID end
   return v - 1
 end
 
 function Store:cp_of_id(id)
   if id >= self.num_chars then return 0 end
-  return rd32(self.blob, self.id2cp_off + id * 4)
+  return self:rd32(self.id2cp_off + id * 4)
 end
 
 function Store:hot_freq(id)
-  local hit = self.hot_cache[id]
-  if hit then return hit.freq end
   if id >= self.num_chars then return 0 end
-  return rd32(self.blob, self.hot_off + id * 16)
+  local hb = self:ensure_hot_blob()
+  return (string.unpack("<I4", hb, id * 16 + 1))
 end
 
 function Store:hot_block(id)
-  local hit = self.hot_cache[id]
-  if hit then return hit.block end
   if id >= self.num_chars then return 0 end
-  return self.blob:byte(self.hot_off + id * 16 + 7) or 0
+  local hb = self:ensure_hot_blob()
+  return hb:byte(id * 16 + 8) or 0
 end
 
 function Store:hot(id)
@@ -594,18 +811,23 @@ function Store:hot(id)
   end
   local hit = self.hot_cache[id]
   if hit then return hit end
+  local hb = self:ensure_hot_blob()
   local freq, char_token, depth, block, leaf_off, atom_off =
-      string.unpack("<I4I2I1I1I4I4", self.blob, self.hot_off + id * 16 + 1)
+      string.unpack("<I4I2I1I1I4I4", hb, id * 16 + 1)
   local rec = { freq = freq, char_token = char_token,
                 depth = depth, block = block,
                 leaf_off = leaf_off, atom_off = atom_off }
+  if self.hot_cache_n >= 1024 then
+    self.hot_cache = {}
+    self.hot_cache_n = 0
+  end
+  self.hot_cache_n = self.hot_cache_n + 1
   self.hot_cache[id] = rec
   return rec
 end
 
 function Store:cold_idx(id)
-  local off = self.cold_idx_off + id * 4
-  return string.unpack("<I4", self.blob, off + 1)
+  return self:rd32(self.cold_idx_off + id * 4)
 end
 
 function Store:cold(id)
@@ -614,11 +836,16 @@ function Store:cold(id)
   if hit then return hit[1], hit[2] end
   local cold_off = self:cold_idx(id)
   local p = self.cold_off + cold_off
-  local py_len = rd16(self.blob, p)
-  local py = self.blob:sub(p + 3, p + 2 + py_len)
+  local py_len = self:rd16(p)
+  local py = py_len > 0 and self:read_slice(p + 2, py_len) or ""
   p = p + 2 + py_len
-  local ids_len = rd16(self.blob, p)
-  local ids = self.blob:sub(p + 3, p + 2 + ids_len)
+  local ids_len = self:rd16(p)
+  local ids = ids_len > 0 and self:read_slice(p + 2, ids_len) or ""
+  if self.cold_cache_n >= 512 then
+    self.cold_cache = {}
+    self.cold_cache_n = 0
+  end
+  self.cold_cache_n = self.cold_cache_n + 1
   self.cold_cache[id] = { py, ids }
   return py, ids
 end
@@ -627,9 +854,14 @@ function Store:leaves(id)
   if id >= self.num_chars then return {} end
   local hit = self.leaves_cache[id]
   if hit then return hit end
-  local h = self.hot_cache[id]
-  local leaf_off = h and h.leaf_off or rd32(self.blob, self.hot_off + id * 16 + 8)
-  local out = read_token_array(self.blob, self.leaves_off + leaf_off)
+  local hb = self:ensure_hot_blob()
+  local leaf_off = string.unpack("<I4", hb, id * 16 + 9)
+  local out = unpack_blob_tokens(self:ensure_leaves_blob(), leaf_off)
+  if self.leaves_cache_n >= 2048 then
+    self.leaves_cache = {}
+    self.leaves_cache_n = 0
+  end
+  self.leaves_cache_n = self.leaves_cache_n + 1
   self.leaves_cache[id] = out
   return out
 end
@@ -641,24 +873,25 @@ function Store:lookup_leaf_structure(tokens)
   for i = 1, #tokens do want[i] = self:canon_token(tokens[i]) end
   table.sort(want)
   local hash = leaf_struct_hash(want)
+  local lsb = self:ensure_leaf_struct_blob()
   local lo, hi = 0, self.leaf_struct_count
   while lo < hi do
     local mid = lo + (hi - lo) // 2
-    local h = rd32(self.blob, self.leaf_struct_off + 4 + mid * 8)
+    local h = rd32(lsb, 4 + mid * 8)
     if h < hash then lo = mid + 1 else hi = mid end
   end
   local got = {}
+  local want_n = #want
   for i = lo, self.leaf_struct_count - 1 do
-    local base = self.leaf_struct_off + 4 + i * 8
-    if rd32(self.blob, base) ~= hash then break end
-    local id = rd32(self.blob, base + 4)
+    local base = 4 + i * 8
+    if rd32(lsb, base) ~= hash then break end
+    local id = rd32(lsb, base + 4)
     local lv = self:leaves(id)
-    if #lv == #want then
-      got = {}
-      for j = 1, #lv do got[j] = self:canon_token(lv[j]) end
+    if #lv == want_n then
+      for j = 1, want_n do got[j] = self:canon_token(lv[j]) end
       table.sort(got)
       local same = true
-      for j = 1, #want do
+      for j = 1, want_n do
         if got[j] ~= want[j] then same = false; break end
       end
       if same then out[#out + 1] = id end
@@ -671,19 +904,25 @@ function Store:atomics(id)
   if id >= self.num_chars then return {} end
   local hit = self.atoms_cache[id]
   if hit then return hit end
-  local h = self.hot_cache[id]
-  local atom_off = h and h.atom_off or rd32(self.blob, self.hot_off + id * 16 + 12)
-  local out = read_token_array(self.blob, self.atoms_off + atom_off)
+  local hb = self:ensure_hot_blob()
+  local atom_off = string.unpack("<I4", hb, id * 16 + 13)
+  local out = unpack_blob_tokens(self:ensure_atoms_blob(), atom_off)
+  if self.atoms_cache_n >= 2048 then
+    self.atoms_cache = {}
+    self.atoms_cache_n = 0
+  end
+  self.atoms_cache_n = self.atoms_cache_n + 1
   self.atoms_cache[id] = out
   return out
 end
 
 function Store:parse_tokens()
   local sec = self.sections[SEC_TOKENS]
-  local p = sec.off
-  local endp = sec.off + sec.len
+  local buf = self:read_slice(sec.off, sec.len)
+  local p = 0
+  local endp = #buf
   if p + 2 > endp then return false end
-  local n = rd16(self.blob, p)
+  local n = rd16(buf, p)
   p = p + 2
   self.num_tokens = n
   self.token_str = {}
@@ -691,21 +930,24 @@ function Store:parse_tokens()
   self.token_index = {}
   for t = 0, n - 1 do
     if p + 2 > endp then return false end
-    local len = rd16(self.blob, p)
+    local len = rd16(buf, p)
     p = p + 2
     if p + len + 4 > endp then return false end
-    local s = self.blob:sub(p + 1, p + len)
+    local s = buf:sub(p + 1, p + len)
     p = p + len
-    local cp = rd32(self.blob, p)
+    local cp = rd32(buf, p)
     p = p + 4
     self.token_str[t] = s
     self.token_cp[t] = cp
     self.token_index[s] = t
   end
   if self.sections[SEC_TOK_CANON] then
+    local csec = self.sections[SEC_TOK_CANON]
+    local cbuf = self:read_slice(csec.off, csec.len)
     self.tok_canon = {}
     for t = 0, n - 1 do
-      self.tok_canon[t] = rd16(self.blob, self.tok_canon_off + t * 2)
+      local c = rd16(cbuf, t * 2)
+      if c ~= t then self.tok_canon[t] = c end
     end
   end
   return true
@@ -713,25 +955,26 @@ end
 
 function Store:parse_py()
   local sec = self.sections[SEC_PY]
-  local p = sec.off
-  local endp = sec.off + sec.len
+  local buf = self:read_slice(sec.off, sec.len)
+  local p = 0
+  local endp = #buf
   if p + 2 > endp then return false end
-  local np = rd16(self.blob, p)
+  local np = rd16(buf, p)
   p = p + 2
   self.py_map = {}
   self.valid_pinyins = {}
   for _ = 1, np do
     if p + 2 > endp then return false end
-    local len = rd16(self.blob, p)
+    local len = rd16(buf, p)
     p = p + 2
     if p + len + 2 > endp then return false end
-    local py = self.blob:sub(p + 1, p + len)
+    local py = buf:sub(p + 1, p + len)
     p = p + len
-    local m = rd16(self.blob, p)
+    local m = rd16(buf, p)
     p = p + 2
     local ids = {}
     for j = 1, m do
-      ids[j] = rd16(self.blob, p)
+      ids[j] = rd16(buf, p)
       p = p + 2
     end
     self.py_map[py] = ids
@@ -742,64 +985,70 @@ end
 
 function Store:parse_py_char()
   local sec = self.sections[SEC_PY_CHAR]
-  local p = sec.off
-  local endp = sec.off + sec.len
+  local buf = self:read_slice(sec.off, sec.len)
+  local p = 0
+  local endp = #buf
   if p + 2 > endp then return false end
-  local np = rd16(self.blob, p)
+  local np = rd16(buf, p)
   p = p + 2
-  self.py_char_map = {}
+  self.py_char_index = {}
+  self.py_char_cache = {}
+  self.has_py_char = np > 0
   for _ = 1, np do
     if p + 2 > endp then return false end
-    local len = rd16(self.blob, p)
+    local len = rd16(buf, p)
     p = p + 2
     if p + len + 2 > endp then return false end
-    local py = self.blob:sub(p + 1, p + len)
+    local py = buf:sub(p + 1, p + len)
     p = p + len
-    local m = rd16(self.blob, p)
+    local m = rd16(buf, p)
     p = p + 2
     if p + m * 4 > endp then return false end
-    local ids = {}
-    for j = 1, m do
-      ids[j] = rd32(self.blob, p)
-      p = p + 4
-    end
-    self.py_char_map[py] = ids
+    self.py_char_index[py] = { off = sec.off + p, cnt = m }
+    p = p + m * 4
   end
   return true
 end
 
+function Store:py_chars(py)
+  local hit = self.py_char_cache[py]
+  if hit then return hit end
+  local idx = self.py_char_index and self.py_char_index[py]
+  if not idx then return nil end
+  local ids = self:decode_u32_array(idx.off, idx.cnt)
+  self.py_char_cache[py] = ids
+  return ids
+end
+
+-- PY_CHAR 每个拼音列表已按 (-freq, id) 预排；只需要前 limit 项时避免解码尾部条目。
+function Store:py_chars_top(py, limit)
+  if not limit or limit <= 0 then return self:py_chars(py) end
+  local hit = self.py_char_cache[py]
+  if hit then return hit end
+  local idx = self.py_char_index and self.py_char_index[py]
+  if not idx then return nil end
+  if idx.cnt <= limit then return self:py_chars(py) end
+  return self:decode_u32_array(idx.off, limit)
+end
+
 function Store:parse_key_recs()
-  self.key_lookup = {}
-  for t = 0, self.num_tokens do
-    self.key_lookup[t] = rd32(self.blob, self.key_lookup_off + t * 4)
-  end
   self.key_recs = {}
-  local p = self.key_rec_off
-  local endp = self.key_rec_off + self.sections[SEC_KEY_REC].len
-  local i = 0
-  while p + 20 <= endp do
-    local mult, kind, _, head_off, head_cnt, full_off, full_cnt =
-        string.unpack("<I1I1I2I4I4I4I4", self.blob, p + 1)
-    self.key_recs[i] = { mult = mult, kind = kind, head_off = head_off,
-                         head_cnt = head_cnt, full_off = full_off,
-                         full_cnt = full_cnt }
-    p = p + 20
-    i = i + 1
-  end
+  self.num_key_recs = self.sections[SEC_KEY_REC].len // 20
 end
 
 function Store:parse_atomic_set()
   self.atomic_tokens = {}
   if not self.atomic_set_off then return end
   local sec = self.sections[SEC_ATOMIC_SET]
-  local p = sec.off
-  local endp = sec.off + sec.len
+  local buf = self:read_slice(sec.off, sec.len)
+  local p = 0
+  local endp = #buf
   if p + 2 > endp then return end
-  local n = rd16(self.blob, p)
+  local n = rd16(buf, p)
   p = p + 2
   if p + n * 2 > endp then return end
   for _ = 1, n do
-    self.atomic_tokens[rd16(self.blob, p)] = true
+    self.atomic_tokens[rd16(buf, p)] = true
     p = p + 2
   end
 end
@@ -835,11 +1084,19 @@ end
 
 function Store:find_key_by_token(token, mult)
   if token >= self.num_tokens then return nil end
-  local b = self.key_lookup[token] or 0
-  local e = self.key_lookup[token + 1] or b
+  local b, e = self:unpack_at("<I4I4", self.key_lookup_off + token * 4, 8)
+  if e > self.num_key_recs then e = self.num_key_recs end
   for i = b, e - 1 do
     local rec = self.key_recs[i]
-    if rec and rec.mult == mult then return rec end
+    if not rec then
+      local m, kind, _, head_off, head_cnt, full_off, full_cnt =
+          self:unpack_at("<I1I1I2I4I4I4I4", self.key_rec_off + i * 20, 20)
+      rec = { mult = m, kind = kind, head_off = head_off,
+              head_cnt = head_cnt, full_off = full_off,
+              full_cnt = full_cnt }
+      self.key_recs[i] = rec
+    end
+    if rec.mult == mult then return rec end
   end
   return nil
 end
@@ -870,12 +1127,27 @@ end
 
 function Store:head_ids(entry, count)
   local n = count or entry.head_cnt
+  if n == 0 then return {} end
+  local slice = self:read_slice(self.post_off + entry.head_off, n * 4)
+  if n <= 256 then
+    local values = { string.unpack(array_format(U32_ARRAY_FORMAT, n, "I4"),
+                                   slice, 1) }
+    values[n + 1] = nil
+    return values
+  end
   local out = {}
-  if n == 0 then return out end
-  local values = { string.unpack(array_format(U32_ARRAY_FORMAT, n, "I4"),
-                                 self.blob,
-                                 self.post_off + entry.head_off + 1) }
-  for i = 1, n do out[i] = values[i] end
+  local pos, rem, k = 0, n, 0
+  while rem > 0 do
+    local batch = rem < 256 and rem or 256
+    local vals = { string.unpack(array_format(U32_ARRAY_FORMAT, batch, "I4"),
+                                 slice, pos + 1) }
+    for i = 1, batch do
+      k = k + 1
+      out[k] = vals[i]
+    end
+    pos = pos + batch * 4
+    rem = rem - batch
+  end
   return out
 end
 
@@ -884,15 +1156,15 @@ function Store:get_words(entry)
   if w then return w end
   w = {}
   local words_count = (self.num_chars + 63) >> 6
-  local pos = self.post_off + entry.full_off
+  local slice = self:read_slice(self.post_off + entry.full_off, words_count * 8)
+  local pos = 0
   local remaining = words_count
   local idx = 0
   local chunk = 256
-  local blob = self.blob
   while remaining > 0 do
     local n = remaining < chunk and remaining or chunk
     local values = { string.unpack(array_format(U64_ARRAY_FORMAT, n, "I8"),
-                                   blob, pos + 1) }
+                                   slice, pos + 1) }
     for i = 1, n do
       idx = idx + 1
       w[idx] = values[i]
@@ -910,7 +1182,7 @@ function Store:full_contains(entry, id)
     local base = self.post_off + entry.full_off
     while lo <= hi do
       local mid = (lo + hi) // 2
-      local v = rd32(self.blob, base + mid * 4)
+      local v = self:rd32(base + mid * 4)
       if v == id then return true end
       if v < id then lo = mid + 1 else hi = mid - 1 end
     end
@@ -922,20 +1194,21 @@ function Store:full_contains(entry, id)
     return word ~= nil and ((word >> (id & 63)) & 1) ~= 0
   end
   local base = self.post_off + entry.full_off
-  local word = rd64(self.blob, base + (id >> 6) * 8)
+  local word = self:rd64(base + (id >> 6) * 8)
   return ((word >> (id & 63)) & 1) ~= 0
 end
 
 function Store:for_each_full(entry, f)
   if entry.kind == 0 then
     local base = self.post_off + entry.full_off
+    local slice = self:read_slice(base, entry.full_cnt * 4)
     local remaining = entry.full_cnt
-    local pos = base
+    local pos = 0
     local chunk = 256
     while remaining > 0 do
       local n = remaining < chunk and remaining or chunk
       local values = { string.unpack(array_format(U32_ARRAY_FORMAT, n, "I4"),
-                                     self.blob, pos + 1) }
+                                     slice, pos + 1) }
       for i = 1, n do
         if f(values[i]) == false then return end
       end
@@ -943,21 +1216,82 @@ function Store:for_each_full(entry, f)
       remaining = remaining - n
     end
   else
-    local base = self.post_off + entry.full_off
-    local words = (self.num_chars + 63) >> 6
+    local words_arr = self:get_words(entry)
+    local words = #words_arr
+    local num_chars = self.num_chars
     for w = 0, words - 1 do
-      local word = rd64(self.blob, base + w * 8)
+      local word = words_arr[w + 1]
       if word ~= 0 then
-        for bit = 0, 63 do
-          if ((word >> bit) & 1) ~= 0 then
-            local id = w * 64 + bit
-            if id >= self.num_chars then break end
-            if f(id) == false then return end
-          end
+        local base_id = w * 64
+        while word ~= 0 do
+          local lsb = word & -word
+          local id = base_id + ctz64(lsb)
+          if id >= num_chars then break end
+          if f(id) == false then return end
+          word = word ~ lsb
         end
       end
     end
   end
+end
+
+function Store:fold_entries_words(entries, cache_key)
+  if #entries == 1 and entries[1].kind == 1 then
+    return self:get_words(entries[1])
+  end
+  local cache = self.term_words_cache
+  if cache_key and cache then
+    local hit = cache[cache_key]
+    if hit then return hit end
+  end
+  local words_count = (self.num_chars + 63) >> 6
+  local w = {}
+  local first_bmp = true
+  for i = 1, #entries do
+    local e = entries[i]
+    if e.kind == 1 then
+      local ew = self:get_words(e)
+      if first_bmp then
+        for idx = 1, words_count do w[idx] = ew[idx] end
+        first_bmp = false
+      else
+        for idx = 1, words_count do w[idx] = w[idx] | ew[idx] end
+      end
+    end
+  end
+  if first_bmp then
+    for idx = 1, words_count do w[idx] = 0 end
+  end
+  for i = 1, #entries do
+    local e = entries[i]
+    if e.kind == 0 and e.full_cnt > 0 then
+      local slice = self:read_slice(self.post_off + e.full_off, e.full_cnt * 4)
+      local remaining = e.full_cnt
+      local pos = 0
+      while remaining > 0 do
+        local n = remaining < 256 and remaining or 256
+        local values = { string.unpack(array_format(U32_ARRAY_FORMAT, n, "I4"),
+                                       slice, pos + 1) }
+        for k = 1, n do
+          local id = values[k]
+          local wi = (id >> 6) + 1
+          w[wi] = w[wi] | (1 << (id & 63))
+        end
+        pos = pos + n * 4
+        remaining = remaining - n
+      end
+    end
+  end
+  if cache_key and cache then
+    if self.term_words_cache_n >= 128 then
+      self.term_words_cache = {}
+      cache = self.term_words_cache
+      self.term_words_cache_n = 0
+    end
+    self.term_words_cache_n = self.term_words_cache_n + 1
+    cache[cache_key] = w
+  end
+  return w
 end
 
 function Store:variants(id)
@@ -966,24 +1300,30 @@ function Store:variants(id)
   if hit then return hit end
   local word = id >> 5
   local bit = id & 31
-  local w = rd32(self.blob, self.var_mask_off + word * 4)
+  local w = self:rd32(self.var_mask_off + word * 4)
   if (w & (1 << bit)) == 0 then
     self.variants_cache[id] = {}
     return self.variants_cache[id]
   end
   local rank = 0
-  for i = 0, word - 1 do
-    rank = rank + popcount32(rd32(self.blob, self.var_mask_off + i * 4))
+  if word > 0 then
+    local mbuf = self:read_slice(self.var_mask_off, word * 4)
+    for i = 0, word - 1 do
+      rank = rank + popcount32(rd32(mbuf, i * 4))
+    end
   end
   if bit > 0 then
     rank = rank + popcount32(w & ((1 << bit) - 1))
   end
-  local off = rd32(self.blob, self.var_off_off + rank * 4)
+  local off = self:rd32(self.var_off_off + rank * 4)
   local p = self.var_off_data + off
-  local n = rd16(self.blob, p)
+  local n = self:rd16(p)
   local out = {}
-  for i = 1, n do
-    out[i] = rd32(self.blob, p + 2 + (i - 1) * 4)
+  if n > 0 then
+    local slice = self:read_slice(p + 2, n * 4)
+    for i = 1, n do
+      out[i] = rd32(slice, (i - 1) * 4)
+    end
   end
   self.variants_cache[id] = out
   return out
@@ -1120,6 +1460,9 @@ local function ensure_store(config)
     log_error("ids_reverse: cannot load data file: '" .. data .. "': " ..
               tostring(err))
     return nil
+  end
+  if store_instance and store_instance.close then
+    store_instance:close()
   end
   store_instance = s
   for b in pairs(s.custom_disabled_blocks) do
@@ -1433,10 +1776,15 @@ do
     if op == "xlit" then
       if #parts < 3 then return nil end
       local map = {}
+      local str_map = {}
       local left = utf8_codepoints(parts[2])
       local right = utf8_codepoints(parts[3])
-      for i = 1, math.min(#left, #right) do map[left[i]] = right[i] end
-      return { kind = "xlit", map = map, addition = true, deletion = true }
+      for i = 1, math.min(#left, #right) do
+        map[left[i]] = right[i]
+        str_map[utf8.char(left[i])] = utf8.char(right[i])
+      end
+      return { kind = "xlit", map = map, str_map = str_map,
+               addition = true, deletion = true }
     elseif op == "reorder" then
       if #parts < 2 then return nil end
       local order = {}
@@ -1469,28 +1817,67 @@ do
       elseif op == "derive" and parts[4] == "correction" then
         cred = SPELL_CORRECTION_PENALTY
       end
-      local fast_kind, fast_pat, fast_repl
-      if not deletion then
-        local pat, repl = parts[2], parts[3]
-        local p_pref = pat:match("^%^([a-zA-Z]+)$")
-        if p_pref and not repl:find("[%$%%]") then
-          fast_kind, fast_pat, fast_repl = "prefix", p_pref, repl
+      local fast_kind, fast_pat, fast_repl, fast_set
+      local pat, repl = parts[2], parts[3]
+      local p_pref = pat:match("^%^([a-zA-Z]+)$")
+      if p_pref and not repl:find("[%$%%]") then
+        fast_kind, fast_pat, fast_repl = "prefix", p_pref, repl
+      else
+        local p_suf = pat:match("^([a-zA-Z]+)%$$")
+        if p_suf and not repl:find("[%$%%]") then
+          fast_kind, fast_pat, fast_repl = "suffix", p_suf, repl
         else
-          local p_suf = pat:match("^([a-zA-Z]+)%$$")
-          if p_suf and not repl:find("[%$%%]") then
-            fast_kind, fast_pat, fast_repl = "suffix", p_suf, repl
+          local p_csuf = pat:match("^%(%.%)([a-zA-Z]+)%$$")
+          local r_csuf = p_csuf and repl:match("^%$1(.*)$")
+          if p_csuf and r_csuf and not r_csuf:find("[%$%%]") then
+            fast_kind, fast_pat, fast_repl = "c_suffix", p_csuf, r_csuf
           else
-            local p_csuf = pat:match("^%(%.%)([a-zA-Z]+)%$$")
-            local r_csuf = p_csuf and repl:match("^%$1([a-zA-Z]*)$")
-            if p_csuf and r_csuf then
-              fast_kind, fast_pat, fast_repl = "c_suffix", p_csuf, r_csuf
+            local p_cls, p_cls_suf = pat:match("^%[([a-zA-Z]+)%]([a-zA-Z]+)%$$")
+            if p_cls and p_cls_suf and not repl:find("[%$%%]") then
+              fast_set = {}
+              for idx = 1, #p_cls do fast_set[p_cls:byte(idx)] = true end
+              fast_kind, fast_pat, fast_repl = "cls_suffix", p_cls_suf, repl
+            else
+              local pc_cls, pc_suf = pat:match("^%(%[([a-zA-Z]+)%]%)([a-zA-Z]+)%$$")
+              local pc_repl = pc_cls and repl:match("^%$1(.*)$")
+              if pc_cls and pc_suf and pc_repl and not pc_repl:find("[%$%%]") then
+                fast_set = {}
+                for idx = 1, #pc_cls do fast_set[pc_cls:byte(idx)] = true end
+                fast_kind, fast_pat, fast_repl = "p_cls_suffix", pc_suf, pc_repl
+              elseif pat:find("|", 1, true) and not repl:find("[%$%%]") then
+                local alts = split_formula(pat, "|")
+                local ok_alt = #alts >= 2
+                local suf_list = {}
+                for _, alt in ipairs(alts) do
+                  local s = alt:match("^([a-zA-Z]+)%$$")
+                  if not s then ok_alt = false; break end
+                  suf_list[#suf_list + 1] = s
+                end
+                if ok_alt then
+                  fast_kind, fast_set, fast_repl = "alt_suffix", suf_list, repl
+                end
+              else
+                local z1, z2 = pat:match("^%^%(([a-zA-Z]+)%)%(([a-zA-Z]+)%)%?%$$")
+                if z1 and z2 and repl == "$1$1$2" then
+                  fast_set = {}
+                  for idx = 1, #z1 do fast_set[z1:byte(idx)] = true end
+                  fast_kind, fast_pat = "dup_opt_suf", z2
+                else
+                  local d1 = pat:match("^%^%(([a-zA-Z]+)%)%(%.%*%)%$$")
+                  if d1 and repl == "$1$1$2" then
+                    fast_set = {}
+                    for idx = 1, #d1 do fast_set[d1:byte(idx)] = true end
+                    fast_kind = "dup_rest"
+                  end
+                end
+              end
             end
           end
         end
       end
       return { kind = kind, ast = fast_kind and nil or compile_pattern(parts[2]),
                repl = parts[3], fast_kind = fast_kind, fast_pat = fast_pat,
-               fast_repl = fast_repl,
+               fast_repl = fast_repl, fast_set = fast_set,
                type = typ, cred = cred, addition = addition,
                deletion = deletion }
     end
@@ -1538,19 +1925,9 @@ do
 
   local function apply_rule_to_key(rule, key)
     if rule.kind == "xlit" then
-      local out = {}
-      local changed = false
-      for _, cp in ipairs(utf8_codepoints(key)) do
-        local mapped = rule.map[cp]
-        if mapped then
-          out[#out + 1] = utf8.char(mapped)
-          changed = true
-        else
-          out[#out + 1] = utf8.char(cp)
-        end
-      end
-      if not changed then return nil end
-      return table.concat(out)
+      local out, n = key:gsub("[%z\1-\127\194-\244][\128-\191]*", rule.str_map)
+      if n == 0 or out == key then return nil end
+      return out
     elseif rule.kind == "reorder" then
       return apply_reorder(rule, key)
     elseif rule.fast_kind == "prefix" then
@@ -1572,6 +1949,44 @@ do
       if #key > #p and key:sub(-#p) == p then
         local out = key:sub(1, #key - #p) .. rule.fast_repl
         if out ~= key then return out end
+      end
+      return nil
+    elseif rule.fast_kind == "cls_suffix" then
+      local p = rule.fast_pat
+      if #key > #p and key:sub(-#p) == p and rule.fast_set[key:byte(#key - #p)] then
+        local out = key:sub(1, #key - #p - 1) .. rule.fast_repl
+        if out ~= key then return out end
+      end
+      return nil
+    elseif rule.fast_kind == "p_cls_suffix" then
+      local p = rule.fast_pat
+      if #key > #p and key:sub(-#p) == p and rule.fast_set[key:byte(#key - #p)] then
+        local out = key:sub(1, #key - #p) .. rule.fast_repl
+        if out ~= key then return out end
+      end
+      return nil
+    elseif rule.fast_kind == "alt_suffix" then
+      for _, p in ipairs(rule.fast_set) do
+        if #key >= #p and key:sub(-#p) == p then
+          local out = key:sub(1, #key - #p) .. rule.fast_repl
+          if out ~= key then return out end
+          return nil
+        end
+      end
+      return nil
+    elseif rule.fast_kind == "dup_opt_suf" then
+      local b = key:byte(1)
+      if b and rule.fast_set[b] then
+        local suf = rule.fast_pat
+        if #key == 1 or (#key == 1 + #suf and key:sub(2) == suf) then
+          return key:sub(1, 1) .. key
+        end
+      end
+      return nil
+    elseif rule.fast_kind == "dup_rest" then
+      local b = key:byte(1)
+      if b and rule.fast_set[b] and #key >= 1 then
+        return key:sub(1, 1) .. key
       end
       return nil
     elseif rule.erase then
@@ -1608,24 +2023,55 @@ do
     end
   end
 
+  local ZERO_DELTA = { type = SPELL_NORMAL, cred = 0 }
+
   local function apply_projection(script, rules)
     for _, rule in ipairs(rules) do
       local temp = {}
+      local shared = {}
+      local rule_delta = { type = rule.type or SPELL_NORMAL, cred = rule.cred or 0 }
+      local zero_delta = (rule_delta.type == SPELL_NORMAL and rule_delta.cred == 0)
+
+      local function assign_fast(k, values)
+        if not temp[k] then
+          temp[k] = values
+          shared[k] = true
+          return true
+        end
+        return false
+      end
+
+      local function ensure_unshared(k)
+        if shared[k] then
+          local copy = {}
+          for idx, v in ipairs(temp[k]) do
+            copy[idx] = { str = v.str, type = v.type, cred = v.cred }
+          end
+          temp[k] = copy
+          shared[k] = nil
+        end
+      end
+
       for key, values in pairs(script) do
         local newkey = apply_rule_to_key(rule, key)
         if newkey ~= nil then
           if not rule.deletion then
-            merge_spelling_values(temp, key, { type = SPELL_NORMAL, cred = 0 },
-                                  values)
+            if not assign_fast(key, values) then
+              ensure_unshared(key)
+              merge_spelling_values(temp, key, ZERO_DELTA, values)
+            end
           end
           if rule.addition and newkey ~= "" then
-            merge_spelling_values(temp, newkey,
-                                  { type = rule.type or SPELL_NORMAL,
-                                    cred = rule.cred or 0 }, values)
+            if not (zero_delta and assign_fast(newkey, values)) then
+              ensure_unshared(newkey)
+              merge_spelling_values(temp, newkey, rule_delta, values)
+            end
           end
         else
-          merge_spelling_values(temp, key, { type = SPELL_NORMAL, cred = 0 },
-                                values)
+          if not assign_fast(key, values) then
+            ensure_unshared(key)
+            merge_spelling_values(temp, key, ZERO_DELTA, values)
+          end
         end
       end
       script = temp
@@ -2194,6 +2640,8 @@ local function intersect_postings(store, terms, counts, codec, allow_prefix)
   if #terms == 0 then return {} end
   local term_keys = {}
   local seed_index, seed_size = 1, math.maxinteger
+  local max_entries = 0
+  local has_bitmap = false
   for i, term in ipairs(terms) do
     local tk = { entries = {}, total = 0 }
     local seen_keys = {}
@@ -2204,10 +2652,12 @@ local function intersect_postings(store, terms, counts, codec, allow_prefix)
         if e and e.full_cnt > 0 then
           tk.entries[#tk.entries + 1] = e
           tk.total = tk.total + e.full_cnt
+          if e.kind == 1 then has_bitmap = true end
         end
       end
     end
     if #tk.entries == 0 then return {} end
+    if #tk.entries > max_entries then max_entries = #tk.entries end
     term_keys[i] = tk
     if tk.total < seed_size then
       seed_size = tk.total
@@ -2215,38 +2665,70 @@ local function intersect_postings(store, terms, counts, codec, allow_prefix)
     end
   end
 
-  local all_bitmap = true
-  for i = 1, #term_keys do
-    local entries = term_keys[i].entries
-    for j = 1, #entries do
-      if entries[j].kind ~= 1 then
-        all_bitmap = false
-        break
-      end
-    end
-    if not all_bitmap then break end
+  local prefix_tag = (allow_prefix and codec)
+      and ("P\1" .. codec.id .. "\1") or "E\1"
+  local function term_words_for(i)
+    local ck = prefix_tag .. terms[i] .. "\1" .. tostring(counts[i])
+    return store:fold_entries_words(term_keys[i].entries, ck)
   end
 
-  if all_bitmap then
+  -- Seed 很大、含 bitmap 或多键扇出大时统一折叠为单字数组位图并按字求交。
+  if seed_size > 64 then
     local term_words = {}
     for i = 1, #term_keys do
-      local entries = term_keys[i].entries
-      local tw = {}
-      for j = 1, #entries do
-        tw[j] = store:get_words(entries[j])
-      end
-      term_words[i] = tw
+      term_words[i] = { term_words_for(i) }
     end
     return bitmap_intersect_words(store, term_words, nil)
+  end
+
+  -- Seed 极小但其它项扇出大/含位图时，折叠其它项后做 O(1) 位探测。
+  if has_bitmap or max_entries > 4 then
+    local other_words = {}
+    for i = 1, #term_keys do
+      if i ~= seed_index then
+        other_words[#other_words + 1] = term_words_for(i)
+      end
+    end
+    local result = {}
+    local seed_seen = {}
+    local need_dedup = #term_keys[seed_index].entries > 1
+    local n_other = #other_words
+    for _, se in ipairs(term_keys[seed_index].entries) do
+      store:for_each_full(se, function(id)
+        if need_dedup then
+          if seed_seen[id] then return true end
+          seed_seen[id] = true
+        end
+        local wi = (id >> 6) + 1
+        local mask = 1 << (id & 63)
+        for j = 1, n_other do
+          if (other_words[j][wi] & mask) == 0 then return true end
+        end
+        result[#result + 1] = id
+        return true
+      end)
+    end
+    return result
   end
 
   local result = {}
   local seed_seen = {}
   local need_dedup = #term_keys[seed_index].entries > 1
   local cursor = {}
+  local other_bufs = {}
   for i = 1, #term_keys do
     cursor[i] = {}
-    for j = 1, #term_keys[i].entries do cursor[i][j] = 0 end
+    other_bufs[i] = {}
+    for j = 1, #term_keys[i].entries do
+      cursor[i][j] = 0
+      if i ~= seed_index then
+        local other = term_keys[i].entries[j]
+        if other.kind == 0 then
+          other_bufs[i][j] = store:read_slice(store.post_off + other.full_off,
+                                              other.full_cnt * 4)
+        end
+      end
+    end
   end
 
   for _, se in ipairs(term_keys[seed_index].entries) do
@@ -2262,20 +2744,15 @@ local function intersect_postings(store, terms, counts, codec, allow_prefix)
           local entries = term_keys[i].entries
           for j = 1, #entries do
             local other = entries[j]
-            if other.kind == 0 then
-              local base = store.post_off + other.full_off
-              local p = cursor[i][j]
-              while p < other.full_cnt
-                    and rd32(store.blob, base + p * 4) < id do
-                p = p + 1
-              end
-              cursor[i][j] = p
-              if p < other.full_cnt
-                 and rd32(store.blob, base + p * 4) == id then
-                matched = true
-                break
-              end
-            elseif store:full_contains(other, id) then
+            local obuf = other_bufs[i][j]
+            local p = cursor[i][j]
+            while p < other.full_cnt
+                  and rd32(obuf, p * 4) < id do
+              p = p + 1
+            end
+            cursor[i][j] = p
+            if p < other.full_cnt
+               and rd32(obuf, p * 4) == id then
               matched = true
               break
             end
@@ -2867,27 +3344,42 @@ local function build_exclude_entries(store, excludes, codec)
   return out
 end
 
-local function contains_excluded(store, entries, id)
-  local lo, hi = 1, #entries.self_ids
-  while lo <= hi do
-    local mid = (lo + hi) // 2
-    local v = entries.self_ids[mid]
-    if v == id then return true end
-    if v < id then lo = mid + 1 else hi = mid - 1 end
-  end
-  for _, e in ipairs(entries.postings) do
-    if store:full_contains(e, id) then return true end
-  end
-  return false
-end
-
 local function remove_excluded(store, entries, ids)
-  if not entries or (#entries.postings == 0 and #entries.self_ids == 0) then
+  if not entries or (#entries.postings == 0 and #entries.self_ids == 0)
+     or #ids == 0 then
     return ids
   end
+  local self_set = entries._self_set
+  if not self_set and #entries.self_ids > 0 then
+    self_set = {}
+    for _, sid in ipairs(entries.self_ids) do self_set[sid] = true end
+    entries._self_set = self_set
+  end
+  local ex_words = entries._words
+  if not ex_words and #entries.postings > 4 and #ids > 16 then
+    ex_words = store:fold_entries_words(entries.postings, nil)
+    entries._words = ex_words
+  end
   local out = {}
-  for _, id in ipairs(ids) do
-    if not contains_excluded(store, entries, id) then out[#out + 1] = id end
+  if ex_words then
+    for _, id in ipairs(ids) do
+      if not (self_set and self_set[id]) then
+        local wi = (id >> 6) + 1
+        if (ex_words[wi] & (1 << (id & 63))) == 0 then
+          out[#out + 1] = id
+        end
+      end
+    end
+  else
+    for _, id in ipairs(ids) do
+      if not (self_set and self_set[id]) then
+        local hit = false
+        for _, e in ipairs(entries.postings) do
+          if store:full_contains(e, id) then hit = true; break end
+        end
+        if not hit then out[#out + 1] = id end
+      end
+    end
   end
   return out
 end
@@ -3020,6 +3512,56 @@ local function collect_component_front(store, normalized, disabled_blocks)
   return out
 end
 
+local function top_k_by_freq(store, cands, k)
+  local n = #cands
+  if n <= k then return cands end
+  local hb = store:ensure_hot_blob()
+  local sunpack = string.unpack
+  local num_chars = store.num_chars
+  local hid, hf = {}, {}
+  for i = 1, k do
+    local id = cands[i]
+    hid[i] = id
+    hf[i] = id < num_chars and (sunpack("<I4", hb, id * 16 + 1)) or 0
+  end
+  local function sift_down(idx)
+    local id, f = hid[idx], hf[idx]
+    while true do
+      local c = idx * 2
+      if c > k then break end
+      if c < k then
+        local fc, fr = hf[c], hf[c + 1]
+        if fr < fc or (fr == fc and hid[c + 1] > hid[c]) then c = c + 1 end
+      end
+      local fc, cid = hf[c], hid[c]
+      if f < fc or (f == fc and id > cid) then break end
+      hid[idx], hf[idx] = cid, fc
+      idx = c
+    end
+    hid[idx], hf[idx] = id, f
+  end
+  for i = k // 2, 1, -1 do sift_down(i) end
+  for i = k + 1, n do
+    local id = cands[i]
+    local f = id < num_chars and (sunpack("<I4", hb, id * 16 + 1)) or 0
+    local rf = hf[1]
+    if f > rf or (f == rf and id < hid[1]) then
+      hid[1], hf[1] = id, f
+      sift_down(1)
+    end
+  end
+  local idx = {}
+  for i = 1, k do idx[i] = i end
+  table.sort(idx, function(a, b)
+    local fa, fb = hf[a], hf[b]
+    if fa ~= fb then return fa > fb end
+    return hid[a] < hid[b]
+  end)
+  local out = {}
+  for i = 1, k do out[i] = hid[idx[i]] end
+  return out
+end
+
 local function search_by_leaves(store, leaves, codec, max_results,
                                 disabled_blocks, exclude_entries,
                                 allow_prefix, pinyin_terms)
@@ -3075,14 +3617,9 @@ local function search_by_leaves(store, leaves, codec, max_results,
     cands = filtered
   end
   cands = remove_excluded(store, exclude_entries, cands)
-  if #order >= 2 and #cands > 500 then
-    local freqs = {}
-    for i = 1, #cands do freqs[cands[i]] = store:hot_freq(cands[i]) end
-    table.sort(cands, function(a, b)
-      local fa, fb = freqs[a], freqs[b]
-      if fa ~= fb then return fa > fb end
-      return a < b
-    end)
+  local keep_k = max_results > 500 and max_results or 500
+  if #order >= 2 and #cands > keep_k then
+    cands = top_k_by_freq(store, cands, keep_k)
   end
 
   local exact, ordered_exact
@@ -3160,8 +3697,9 @@ local function search_components(store, query, max_results, codec,
   for i = 1, #lower do
     if lower:byte(i) >= 0x80 then return {} end
   end
-  local cache_key = "S\1" .. lower .. ":" .. codec.id .. ":"
-                    .. max_results .. disabled_cache_key(disabled_blocks)
+  local suffix = ":" .. codec.id .. ":" .. max_results
+                 .. disabled_cache_key(disabled_blocks)
+  local cache_key = "S\1" .. lower .. suffix
   local hit = cache_get(hybrid_cache, cache_key)
   if hit then return hit end
   local leaves = codec:segment(lower)
@@ -3169,8 +3707,15 @@ local function search_components(store, query, max_results, codec,
     cache_put(hybrid_cache, cache_key, {}, 256)
     return {}
   end
+  local leaves_key = "SL\1" .. table.concat(leaves, "\1") .. suffix
+  local lhit = cache_get(hybrid_cache, leaves_key)
+  if lhit then
+    cache_put(hybrid_cache, cache_key, lhit, 256)
+    return lhit
+  end
   local results = search_by_leaves(store, leaves, codec, max_results,
                                    disabled_blocks, nil, true, true)
+  cache_put(hybrid_cache, leaves_key, results, 256)
   cache_put(hybrid_cache, cache_key, results, 256)
   return results
 end
@@ -3221,9 +3766,8 @@ local function search_hybrid(store, components, codec, max_results,
 end
 
 local function get_pinyin_candidates(store, pinyin, limit)
-  local pcm = store.py_char_map
-  if pcm and next(pcm) then
-    local list = pcm[pinyin]
+  if store.has_py_char then
+    local list = store:py_chars_top(pinyin, limit)
     if not list then return {} end
     local ids = {}
     local n = #list
@@ -3280,7 +3824,6 @@ local function get_component_candidates(store, raw_code, codec, limit)
   if #lookups == 0 then return {} end
   local unbounded = exact and #lookups == 1
 
-  local pcm = store.py_char_map
   local ids, seen = {}, {}
   local function add_id(id)
     if id ~= INVALID_ID and not seen[id] then
@@ -3289,11 +3832,25 @@ local function get_component_candidates(store, raw_code, codec, limit)
     end
   end
 
-  if pcm and next(pcm) then
-    for _, lookup in ipairs(lookups) do
-      local list = pcm[lookup]
+  if store.has_py_char then
+    local top_n = (not unbounded and limit and limit > 0) and limit or 0
+    if #lookups == 1 then
+      local list = store:py_chars_top(lookups[1], top_n)
       if list then
-        for _, id in ipairs(list) do add_id(id) end
+        local n = #list
+        if top_n > 0 and n > top_n then n = top_n end
+        for i = 1, n do ids[i] = list[i] end
+      end
+      cache_put(prefix_cache, pkey, ids, 128)
+      return ids
+    end
+    -- 每个 PY_CHAR 列表已按 (-freq, id) 预排，全集 top-K 必定落在各表前 K 项之内。
+    for _, lookup in ipairs(lookups) do
+      local list = store:py_chars_top(lookup, top_n)
+      if list then
+        local n = #list
+        if top_n > 0 and n > top_n then n = top_n end
+        for i = 1, n do add_id(list[i]) end
       end
     end
   else
@@ -3313,16 +3870,18 @@ local function get_component_candidates(store, raw_code, codec, limit)
     cache_put(prefix_cache, pkey, {}, 128)
     return {}
   end
-  local freqs = {}
-  for i = 1, #ids do
-    local id = ids[i]
-    freqs[id] = store:hot_freq(id)
+  if not (store.has_py_char and #lookups == 1) then
+    local freqs = {}
+    for i = 1, #ids do
+      local id = ids[i]
+      freqs[id] = store:hot_freq(id)
+    end
+    table.sort(ids, function(a, b)
+      local fa, fb = freqs[a], freqs[b]
+      if fa ~= fb then return fa > fb end
+      return a < b
+    end)
   end
-  table.sort(ids, function(a, b)
-    local fa, fb = freqs[a], freqs[b]
-    if fa ~= fb then return fa > fb end
-    return a < b
-  end)
   if not unbounded and limit and limit > 0 and #ids > limit then
     local r = {}
     for i = 1, limit do r[i] = ids[i] end
@@ -3339,7 +3898,7 @@ end
 local function build_comment(store, id, show_pinyin, show_ids, show_unicode,
                              show_block, ids_format)
   local py, ids = store:cold(id)
-  local h = store:hot(id)
+  local block = show_block and store:hot_block(id) or 0
   local parts = {}
   if show_pinyin and py ~= "" then parts[#parts + 1] = py end
   if show_ids and ids ~= "" then
@@ -3347,7 +3906,7 @@ local function build_comment(store, id, show_pinyin, show_ids, show_unicode,
   end
   local cp = store:cp_of_id(id)
   if show_unicode then parts[#parts + 1] = string.format("%04X", cp) end
-  if show_block then parts[#parts + 1] = block_name(h.block) end
+  if show_block then parts[#parts + 1] = block_name(block) end
   return join(parts, " ")
 end
 
@@ -4370,13 +4929,18 @@ local function query_hybrid(segment, env)
   local has_hybrid = segment:has_tag(env.config.hybrid.tag)
   local has_component = segment:has_tag("hanzi_component")
   if not has_hybrid and not has_component then return end
-  local store = ensure_store(env.config)
-  if not store then return end
 
   local st = read_hybrid_state(ctx, env.config.hybrid.prefix)
   local pending = st.pending
   local variant_pending = ends_with(pending, env.config.variant_trigger)
   local variant_result = ctx:get_property(VARIANTS_RESULT_PROPERTY)
+  if pending == "" and #st.components == 0 and not variant_pending
+     and variant_result == "" then
+    return
+  end
+
+  local store = ensure_store(env.config)
+  if not store then return end
   local variant_result_stage = false
   if not variant_pending and variant_result ~= "" then
     if ends_with(pending, variant_result) then
@@ -4485,27 +5049,29 @@ local function filter_func(input, env)
 
   if ctx.composition:empty() then return end
   local seg = ctx.composition:back()
-  if not seg:has_tag("hanzi_component") and not seg:has_tag(RESULT_SEGMENT_TAG) then
+  local is_comp_seg = seg:has_tag("hanzi_component")
+  if not is_comp_seg and not seg:has_tag(RESULT_SEGMENT_TAG) then
     return
   end
 
   local st = read_hybrid_state(ctx, env.config.hybrid.prefix)
-  if seg:has_tag("hanzi_component")
-     and is_component_code_pending(st.pending, env.config) then
+  if is_comp_seg and is_component_code_pending(st.pending, env.config) then
     local seen = {}
     local scanned = 0
     for cand in input:iter() do
       scanned = scanned + 1
       if scanned > 2000 then break end
-      if cand.text ~= "" and has_han_char(cand.text)
-         and not seen[cand.text] then
-        seen[cand.text] = true
+      local text = cand.text
+      if text ~= "" and has_han_char(text) and not seen[text] then
+        seen[text] = true
         yield(cand)
       end
     end
     return
   end
 
+  local seg_start = seg.start
+  local seg_end = seg._end
   local seen = {}
   local scanned = 0
   for cand in input:iter() do
@@ -4518,15 +5084,10 @@ local function filter_func(input, env)
       yield(cand)
     elseif ctx.composition:empty() then
       yield(cand)
-    else
-      local seg2 = ctx.composition:back()
-      if seg2:has_tag("hanzi_component") then
-        if cand._start >= seg2.start and cand._end <= seg2._end and is_component_expression(cand.text)
-           and not seen[cand.text] then
-          seen[cand.text] = true
-          yield(ShadowCandidate(cand, "hanzi_component"))
-        end
-      end
+    elseif is_comp_seg and cand._start >= seg_start and cand._end <= seg_end
+       and is_component_expression(cand.text) and not seen[cand.text] then
+      seen[cand.text] = true
+      yield(ShadowCandidate(cand, "hanzi_component"))
     end
   end
 end
@@ -4539,8 +5100,8 @@ local function filter_applies_to_segment(seg, env)
   local ctx = env.engine.context
   if not ctx or ctx:get_option("ascii_mode") then return false end
   local inp = ctx.input or ""
-  return starts_with(inp, env.config.search.prefix)
-      or starts_with(inp, env.config.hybrid.prefix)
+  return inp == env.config.search.prefix
+      or is_reverse_active(ctx, env.config.hybrid.prefix)
 end
 
 M.processor = { init = processor_init, func = processor_func, fini = processor_fini }

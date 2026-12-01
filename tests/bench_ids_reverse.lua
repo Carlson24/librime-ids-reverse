@@ -83,7 +83,7 @@ local cases = {
 }
 
 print(string.format("数据加载: %.1f ms (%.1f MB), 字符 %d, token %d, key %d",
-                    ms(load_time), #store.blob / 1024 / 1024,
+                    ms(load_time), (store.size or 0) / 1024 / 1024,
                     store.num_chars, store.num_tokens, store.num_keys))
 print()
 print(string.format("%-22s %8s %9s %9s %9s %9s %9s %9s",
