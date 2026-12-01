@@ -134,6 +134,34 @@ inline uint32_t Popcount32(uint32_t x) {
   return (x * 0x01010101u) >> 24;
 }
 
+inline uint32_t Ctz64(uint64_t x) {
+  uint32_t n = 0;
+  if ((x & 0xFFFFFFFFULL) == 0) {
+    n += 32;
+    x >>= 32;
+  }
+  if ((x & 0xFFFFULL) == 0) {
+    n += 16;
+    x >>= 16;
+  }
+  if ((x & 0xFFULL) == 0) {
+    n += 8;
+    x >>= 8;
+  }
+  if ((x & 0xFULL) == 0) {
+    n += 4;
+    x >>= 4;
+  }
+  if ((x & 0x3ULL) == 0) {
+    n += 2;
+    x >>= 2;
+  }
+  if ((x & 0x1ULL) == 0) {
+    n += 1;
+  }
+  return n;
+}
+
 // IDS4 数据仓库：mmap 惰性映射 + 稠密 id 直索引。
 class IdsStore {
  public:
@@ -306,6 +334,10 @@ class IdsStore {
   const uint32_t* FullIds(const KeyEntry& e) const {
     return reinterpret_cast<const uint32_t*>(post_ + e.full_off);
   }
+  const uint64_t* FullWords(const KeyEntry& e) const {
+    return reinterpret_cast<const uint64_t*>(post_ + e.full_off);
+  }
+  uint32_t word_count() const { return (num_chars_ + 63) >> 6; }
   bool FullContains(const KeyEntry& e, uint32_t id) const {
     if (e.kind == 0)
       return SmallContains(e, id);
@@ -323,10 +355,20 @@ class IdsStore {
     } else {
       const uint64_t* base =
           reinterpret_cast<const uint64_t*>(post_ + e.full_off);
-      for (uint32_t id = 0; id < num_chars_; ++id) {
-        if ((base[id >> 6] >> (id & 63)) & 1ULL)
-          if (!f(id))
-            return;
+      const uint32_t words = word_count();
+      for (uint32_t w = 0; w < words; ++w) {
+        uint64_t bits = base[w];
+        if (!bits)
+          continue;
+        const uint32_t base_id = w << 6;
+        while (bits) {
+          uint32_t id = base_id + Ctz64(bits);
+          if (id < num_chars_) {
+            if (!f(id))
+              return;
+          }
+          bits &= (bits - 1);
+        }
       }
     }
   }
