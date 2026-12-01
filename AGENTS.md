@@ -39,7 +39,7 @@ Chinese; preserve that.
 | `tools/ids_data_gen.cc` | Optional CLI for parity tests and manual generation (`IDS_REVERSE_BUILD_DATA_TOOL=ON`). |
 | `.github/workflows/build-ids-data.yml` | Manual data generation, verification, source zip packaging, artifact upload, and Release publishing. |
 | `examples/` | Standalone schema and patch templates. |
-| `tests/` | Pure-Lua functional tests, latency benchmark, and C++ deploy-task tests. |
+| `tests/` | Pure-Lua functional tests, latency benchmark, and builder parity script. |
 | `README.md` | User documentation (Chinese). |
 
 This directory is its **own git repository**, nested inside librime and ignored
@@ -66,8 +66,6 @@ cmake --build build --target rime-ids-reverse -j
   directory; librime loads separate plugins from there at runtime.
 - `IDS_REVERSE_BUILD_DATA_TOOL=ON` builds `ids_reverse_data_gen`, used by
   `tests/compare_data_builder.sh`.
-- `BUILD_TEST=ON` builds `ids_reverse_deploy_test` and `ids_reverse_hook_test`
-  and registers them with CTest.
 
 ### Deploy task
 
@@ -114,11 +112,6 @@ lua5.5 plugins/ids-reverse/tests/bench_ids_reverse.lua
 - Tests are pure Lua and do not need a running Rime engine, but they do need
   `data/ids_data.bin`. If omitted, the path defaults relative to the script.
 - They use `M._internal`; keep that table usable when refactoring.
-- C++ deploy tests are built with `BUILD_TEST=ON`:
-  - `ids_reverse_deploy_test` uses a tiny synthetic source tree and checks the
-    task/stamp behavior without running the full generator;
-  - `ids_reverse_hook_test` runs `RimeInitialize` + `start_maintenance` and
-    verifies the provider scheduled the task.
 - The full builder parity test is `tests/compare_data_builder.sh`; it runs the
   Python and C++ generators and compares the output byte for byte.
 - For runtime behavior, load the plugin in a real frontend and run the checks
