@@ -181,6 +181,13 @@ ok(utf8.char(store:cp_of_id(search("kz", flypy)[1])) == "口",
    "I flypy kz 优先部件 口")
 ok(contains(chars(search("shuigong")), "江"), "I shuigong 包含 江")
 ok(contains(chars(search("bibi")), "比"), "I bibi 包含 比")
+ok(utf8.char(store:cp_of_id(search("huohuohuohuo")[1])) == "燚",
+   "I huohuohuohuo 首选 燚")
+ok(utf8.char(store:cp_of_id(search("huohuohuo")[1])) == "焱",
+   "I huohuohuo 首选 焱")
+local shuis = search("shuishuishui")
+local miao_index = index_of(shuis, "淼")
+ok(miao_index ~= nil and miao_index <= 2, "I shuishuishui 淼 进入前二")
 ok(#search("m") > 0, "I 前缀 m 非空")
 ok(#search("sh") > 0, "I 前缀 sh 非空")
 ok(#search("木口") == 0, "I 模式不支持汉字部件输入")

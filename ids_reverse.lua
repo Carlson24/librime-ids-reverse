@@ -3407,7 +3407,7 @@ end
 
 -- I 模式：一个音节最多展开多少个部件 token、最多尝试多少个组合。
 local MAX_TOKENS_PER_TERM = 16
-local MAX_EXACT_COMBINATIONS = 256
+local MAX_EXACT_COMBINATIONS = 4096
 local MAX_COMPONENT_FRONT = 256
 
 local function expand_term_tokens(store, term, pinyin_terms, limit)
@@ -3445,6 +3445,7 @@ local function collect_exact_structures(store, normalized, pinyin_terms)
   if #choices == 0 then return {}, {} end
 
   local exact, exact_seen, ordered = {}, {}, {}
+  local seen_multisets = {}
   local idx = {}
   for i = 1, #choices do idx[i] = 1 end
 
@@ -3452,21 +3453,17 @@ local function collect_exact_structures(store, normalized, pinyin_terms)
     local combo = {}
     for i = 1, #choices do combo[i] = choices[i][idx[i]] end
 
-    local ids = store:lookup_leaf_structure(combo)
-    for _, id in ipairs(ids) do
-      if not exact_seen[id] then
-        exact_seen[id] = true
-        exact[#exact + 1] = id
-        local leaves = store:leaves(id)
-        if #leaves == #combo then
-          local same_order = true
-          for j = 1, #combo do
-            if store:canon_token(leaves[j]) ~= combo[j] then
-              same_order = false
-              break
-            end
-          end
-          if same_order then ordered[id] = true end
+    -- LEAF_STRUCT 按多重集索引；相同多重集的不同顺序只查一次。
+    local multiset = {}
+    for i = 1, #combo do multiset[i] = combo[i] end
+    table.sort(multiset)
+    local key = table.concat(multiset, ",")
+    if not seen_multisets[key] then
+      seen_multisets[key] = true
+      for _, id in ipairs(store:lookup_leaf_structure(combo)) do
+        if not exact_seen[id] then
+          exact_seen[id] = true
+          exact[#exact + 1] = id
         end
       end
     end
@@ -3485,7 +3482,233 @@ local function collect_exact_structures(store, normalized, pinyin_terms)
     end
     if done then break end
   end
+
+  -- 对已经命中的候选检查“每个位置的叶子是否都在该位置的候选集里”。
+  local choice_sets = {}
+  for i = 1, #choices do
+    local set = {}
+    for _, t in ipairs(choices[i]) do set[t] = true end
+    choice_sets[i] = set
+  end
+  for _, id in ipairs(exact) do
+    local leaves = store:leaves(id)
+    if #leaves == #choices then
+      local same_order = true
+      for j = 1, #choices do
+        if not choice_sets[j][store:canon_token(leaves[j])] then
+          same_order = false
+          break
+        end
+      end
+      if same_order then ordered[id] = true end
+    end
+  end
   return exact, ordered
+end
+
+-- I 模式拼音→部件排序：每个音节展开为候选部件；候选同时按顶层 LEAVES
+-- 和原子 ATOMS 两种表示打分，取较高者。这样 Ibibi -> 比（匕+匕）与
+-- Ihuohuohuohuo -> 燚（火×4）都能匹配。
+local function expand_pinyin_rank_tokens(store, term, codec, limit)
+  local out, seen = {}, {}
+  local function push(t)
+    t = store:canon_token(t)
+    if not seen[t] and #out < limit then
+      seen[t] = true
+      out[#out + 1] = t
+    end
+  end
+
+  if not is_ascii_alpha_only(term) then return out end
+  local lower = ascii_lower(term)
+  local tokens = store.py_map[lower]
+  if tokens then
+    for _, t in ipairs(tokens) do push(t) end
+    return out
+  end
+  -- 增量输入：音节只是编码前缀时展开所有可能的完整读音。
+  for _, py in ipairs(codec:decode_prefix(lower)) do
+    local ts = store.py_map[py]
+    if ts then
+      for _, t in ipairs(ts) do push(t) end
+    end
+  end
+  return out
+end
+
+local function build_pinyin_alternatives(store, normalized, codec)
+  local out = {}
+  for _, term in ipairs(normalized) do
+    local tokens = expand_pinyin_rank_tokens(store, term, codec,
+                                             MAX_TOKENS_PER_TERM)
+    if #tokens == 0 then return nil end
+    local alts = {}
+    for _, t in ipairs(tokens) do
+      local token = store:canon_token(t)
+      local cp = store:token_cp_of(token)
+      local id = cp ~= 0 and store:id_of_cp(cp) or INVALID_ID
+      local atoms = {}
+      if id ~= INVALID_ID then
+        for _, a in ipairs(store:atomics(id)) do
+          atoms[#atoms + 1] = store:canon_token(a)
+        end
+      end
+      if #atoms == 0 then atoms[1] = token end
+      local atom_counts = {}
+      for _, a in ipairs(atoms) do
+        atom_counts[a] = (atom_counts[a] or 0) + 1
+      end
+      alts[#alts + 1] = {
+        token = token,
+        atoms = atoms,
+        atom_counts = atom_counts,
+      }
+    end
+    out[#out + 1] = alts
+  end
+  return out
+end
+
+local function candidate_rep_tokens(store, id, top)
+  local src = top and store:leaves(id) or store:atomics(id)
+  local out = {}
+  for _, t in ipairs(src) do
+    out[#out + 1] = store:canon_token(t)
+  end
+  if #out == 0 then
+    local ct = store:hot(id).char_token
+    if ct ~= NO_TOKEN then out[1] = store:canon_token(ct) end
+  end
+  return out
+end
+
+local function score_pinyin_candidate(store, id, alternatives, top)
+  local rep = candidate_rep_tokens(store, id, top)
+  local counts, available = {}, {}
+  for _, t in ipairs(rep) do
+    counts[t] = (counts[t] or 0) + 1
+    available[t] = (available[t] or 0) + 1
+  end
+
+  local required = {}
+  local chosen = {}
+  for _, alts in ipairs(alternatives) do
+    local chosen_alt
+    local fallback_alt, fallback_overlap = nil, -1
+    for _, alt in ipairs(alts) do
+      local overlap, fit = 0, true
+      if top then
+        local have = available[alt.token] or 0
+        overlap = have > 0 and 1 or 0
+        fit = have > 0
+      else
+        for t, need in pairs(alt.atom_counts) do
+          local have = available[t] or 0
+          overlap = overlap + math.min(need, have)
+          if have < need then fit = false end
+        end
+      end
+      if fit then chosen_alt = alt; break end
+      if overlap > fallback_overlap then
+        fallback_alt, fallback_overlap = alt, overlap
+      end
+    end
+    chosen_alt = chosen_alt or fallback_alt
+    if not chosen_alt then return nil end
+
+    if top then
+      local t = chosen_alt.token
+      required[t] = (required[t] or 0) + 1
+      chosen[#chosen + 1] = t
+      if (available[t] or 0) > 0 then available[t] = available[t] - 1 end
+    else
+      for _, t in ipairs(chosen_alt.atoms) do
+        required[t] = (required[t] or 0) + 1
+        chosen[#chosen + 1] = t
+        if (available[t] or 0) > 0 then available[t] = available[t] - 1 end
+      end
+    end
+  end
+
+  local missing, extra = 0, 0
+  for t, need in pairs(required) do
+    local have = counts[t] or 0
+    if have < need then missing = missing + need - have end
+  end
+  for t, have in pairs(counts) do
+    local need = required[t] or 0
+    if have > need then extra = extra + have - need end
+  end
+
+  local bonus = 0
+  if #chosen == #rep then
+    local same_order = true
+    for i = 1, #rep do
+      if chosen[i] ~= rep[i] then same_order = false; break end
+    end
+    if same_order then
+      bonus = top and 20000000 or 15000000
+    elseif top then
+      local reverse_order = true
+      local n = #rep
+      for i = 1, n do
+        if chosen[i] ~= rep[n - i + 1] then reverse_order = false; break end
+      end
+      if reverse_order then bonus = 10000000 end
+    end
+  end
+
+  local score
+  if missing == 0 then
+    if extra == 0 then
+      score = 50000000 + bonus
+    else
+      score = 20000000 - extra * 500000 + bonus // 2
+    end
+  else
+    score = -missing * 5000000 - extra * 500000
+  end
+  local block = store:hot_block(id)
+  if block == 0 then
+    score = score + 2000000
+  elseif block == 1 then
+    score = score + 1000000
+  end
+  return score
+end
+
+local function rank_hybrid_pinyin(store, cands, normalized, raw, codec,
+                                  exact_ids, ordered_exact_ids, score_limit)
+  if #cands <= 1 or #normalized == 0 then return cands end
+  local alternatives = build_pinyin_alternatives(store, normalized, codec)
+  if not alternatives then
+    return rank_hybrid(store, cands, normalized, raw, exact_ids,
+                       ordered_exact_ids, score_limit)
+  end
+
+  local limit = math.min(#cands, score_limit or 500)
+  local q_counts, needs_literal = build_literal_query(store, raw, normalized)
+  local lit_cache = store.literal_token_cache
+  local scores = {}
+  local lits = needs_literal and {} or nil
+  for i = 1, limit do
+    local id = cands[i]
+    local top_score = score_pinyin_candidate(store, id, alternatives, true)
+    local atom_score = score_pinyin_candidate(store, id, alternatives, false)
+    local sc
+    if top_score == nil then sc = atom_score
+    elseif atom_score == nil then sc = top_score
+    else sc = math.max(top_score, atom_score) end
+    if sc == nil then sc = -math.huge end
+    if ordered_exact_ids and ordered_exact_ids[id] then
+      sc = boost_exact_order(sc)
+    elseif exact_ids and exact_ids[id] then
+      sc = boost_exact_structure(sc)
+    end
+    scores[i] = sc
+    if lits then lits[i] = literal_hits(store, id, q_counts, lit_cache) end
+  end
+  return sort_hybrid_limit(store, cands, scores, lits, limit)
 end
 
 -- I 模式单音节完整读音：把该读音的部件本身排到候选最前面。
@@ -3655,9 +3878,15 @@ local function search_by_leaves(store, leaves, codec, max_results,
   if ordered_exact and next(ordered_exact) ~= nil then
     ordered_arg = ordered_exact
   end
-  cands = rank_hybrid(store, cands, normalized, leaves,
-                      exact_count > 0 and exact_set or nil, ordered_arg,
-                      score_limit)
+  if pinyin_terms then
+    cands = rank_hybrid_pinyin(store, cands, normalized, leaves, codec,
+                               exact_count > 0 and exact_set or nil,
+                               ordered_arg, score_limit)
+  else
+    cands = rank_hybrid(store, cands, normalized, leaves,
+                        exact_count > 0 and exact_set or nil, ordered_arg,
+                        score_limit)
+  end
 
   -- I 模式单音节完整读音：该读音的部件本身排在最前。
   if pinyin_terms then

@@ -223,9 +223,18 @@ tokens (`木/目/母` for `mu`) moved ahead of the broad postings. Multi-syllabl
 queries expand each syllable through `PY`, build the cartesian product, and look
 it up in `LEAF_STRUCT`; candidates whose top-level IDS order matches the query
 order (`丁+口` → `可`) get `BoostExactOrderScore`, ahead of multiset-only matches
-(`口+丁` → `叮`). Repeated syllables keep the count-based behavior (`Imumumu` →
-`森`). Ranking then falls back to literal original-glyph hits, structural score,
-frequency, then candidate index.
+(`口+丁` → `叮`). Exact-structure enumeration caps at 4096 combinations and
+deduplicates identical multisets before lookup. Repeated syllables keep the
+count-based behavior (`Imumumu` → `森`).
+
+Ranking for I mode uses `RankHybridPinyin`: each syllable is expanded to `PY`
+component alternatives (with `DecodePrefix` fallback), and every candidate is
+scored against both its canonical top-level `LEAVES` and atomic `ATOMS`
+representations; the higher score wins. This handles deep repeated components
+(`Ihuohuohuohuo` → `燚`, atoms four fires) as well as top-level pairs
+(`Ibibi` → `比`, `匕+匕`). Ranking then falls back to literal original-glyph hits,
+structural score, frequency, then candidate index. O mode keeps `RankHybrid`
+unchanged.
 
 ### O mode
 

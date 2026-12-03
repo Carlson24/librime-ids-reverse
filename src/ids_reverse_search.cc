@@ -1051,7 +1051,7 @@ void RemoveExcluded(IdsStore& store,
 
 // I 模式：一个音节最多展开多少个部件 token、最多尝试多少个组合。
 constexpr size_t kMaxTokensPerTerm = 16;
-constexpr size_t kMaxExactCombinations = 256;
+constexpr size_t kMaxExactCombinations = 4096;
 constexpr size_t kMaxComponentFront = 256;
 
 // 把一个查询项展开为用于结构匹配的 token。I 模式的 ASCII 音节查 PY 表，
@@ -1104,36 +1104,27 @@ void CollectExactStructures(IdsStore& store,
   }
 
   hash_set<uint32_t> exact_seen;
+  std::set<std::vector<uint16_t>> seen_multisets;
   std::vector<size_t> idx(choices.size(), 0);
   std::vector<uint16_t> combo;
   combo.reserve(choices.size());
+  bool exhausted = false;
 
-  for (size_t emitted = 0; emitted < kMaxExactCombinations; ++emitted) {
+  for (size_t emitted = 0;
+       emitted < kMaxExactCombinations && !exhausted; ++emitted) {
     combo.clear();
     for (size_t i = 0; i < choices.size(); ++i)
       combo.push_back(choices[i][idx[i]]);
 
-    for (uint32_t id : store.LookupLeafStructure(combo)) {
-      if (!exact_seen.insert(id).second)
-        continue;
-      exact->push_back(id);
-
-      if (!ordered)
-        continue;
-      const uint16_t* leaves = nullptr;
-      uint16_t n = 0;
-      store.Leaves(id, &leaves, &n);
-      if (n != combo.size())
-        continue;
-      bool same_order = true;
-      for (uint16_t j = 0; j < n; ++j) {
-        if (store.CanonToken(leaves[j]) != combo[j]) {
-          same_order = false;
-          break;
-        }
+    // LEAF_STRUCT 按多重集索引；相同多重集的不同顺序只查一次，避免
+    // 4096 个组合里大量重复的查找。顺序匹配在循环结束后单独判断。
+    std::vector<uint16_t> multiset = combo;
+    std::sort(multiset.begin(), multiset.end());
+    if (seen_multisets.insert(std::move(multiset)).second) {
+      for (uint32_t id : store.LookupLeafStructure(combo)) {
+        if (exact_seen.insert(id).second)
+          exact->push_back(id);
       }
-      if (same_order)
-        ordered->insert(id);
     }
 
     // 最后一位变化最快；全部组合耗尽时提前退出。
@@ -1144,9 +1135,321 @@ void CollectExactStructures(IdsStore& store,
         break;
       idx[pos] = 0;
       if (pos == 0)
-        return;
+        exhausted = true;
     }
   }
+
+  if (!ordered)
+    return;
+  // 对已经命中的候选检查“每个位置的叶子是否都在该位置的候选集里”，
+  // 等价于存在一个顺序完全匹配的组合。
+  for (uint32_t id : *exact) {
+    const uint16_t* leaves = nullptr;
+    uint16_t n = 0;
+    store.Leaves(id, &leaves, &n);
+    if (n != choices.size())
+      continue;
+    bool same_order = true;
+    for (uint16_t j = 0; j < n; ++j) {
+      uint16_t leaf = store.CanonToken(leaves[j]);
+      if (std::find(choices[j].begin(), choices[j].end(), leaf) ==
+          choices[j].end()) {
+        same_order = false;
+        break;
+      }
+    }
+    if (same_order)
+      ordered->insert(id);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// I 模式拼音→部件排序
+// ---------------------------------------------------------------------------
+
+// 一个音节展开出的候选部件。top 表示顶层 IDS token，atoms 表示其原子
+// 分解；排序时两种表示各算一次，取较高分，从而同时覆盖“顶层部件”和
+// “深层重复部件”，例如 Ibibi -> 比（匕+匕）与 Ihuohuohuohuo -> 燚（火×4）。
+struct PinyinAlt {
+  uint16_t token = kNoToken;
+  std::vector<uint16_t> atoms;
+  std::map<uint16_t, int> atom_counts;
+};
+
+using PinyinTermAlts = std::vector<std::vector<PinyinAlt>>;
+
+std::vector<uint16_t> ExpandPinyinRankTokens(IdsStore& store,
+                                            const std::string& term,
+                                            const InputCodec& codec,
+                                            size_t limit) {
+  std::vector<uint16_t> out;
+  hash_set<uint16_t> seen;
+  auto push = [&](uint16_t t) {
+    t = store.CanonToken(t);
+    if (out.size() < limit && seen.insert(t).second)
+      out.push_back(t);
+  };
+  if (!IsAsciiAlphaOnly(term))
+    return out;
+  const std::string lower = AsciiLower(term);
+  auto it = store.py_map().find(lower);
+  if (it != store.py_map().end()) {
+    for (uint16_t t : it->second)
+      push(t);
+    return out;
+  }
+  // 增量输入：音节只是编码前缀时展开所有可能的完整读音。
+  for (const auto& pinyin : codec.DecodePrefix(lower)) {
+    auto mit = store.py_map().find(pinyin);
+    if (mit == store.py_map().end())
+      continue;
+    for (uint16_t t : mit->second)
+      push(t);
+  }
+  return out;
+}
+
+bool BuildPinyinAlternatives(IdsStore& store,
+                             const InputCodec& codec,
+                             const std::vector<std::string>& normalized,
+                             PinyinTermAlts* out) {
+  out->clear();
+  out->reserve(normalized.size());
+  for (const auto& term : normalized) {
+    std::vector<uint16_t> tokens =
+        ExpandPinyinRankTokens(store, term, codec, kMaxTokensPerTerm);
+    if (tokens.empty())
+      return false;
+    std::vector<PinyinAlt> alts;
+    alts.reserve(tokens.size());
+    for (uint16_t t : tokens) {
+      PinyinAlt alt;
+      alt.token = store.CanonToken(t);
+      uint32_t cp = store.TokenCp(alt.token);
+      uint32_t id = cp ? store.IdOfCp(cp) : kInvalidId;
+      if (id != kInvalidId) {
+        const uint16_t* atoms = nullptr;
+        uint16_t n = 0;
+        store.Atomics(id, &atoms, &n);
+        for (uint16_t i = 0; i < n; ++i)
+          alt.atoms.push_back(store.CanonToken(atoms[i]));
+      }
+      if (alt.atoms.empty())
+        alt.atoms.push_back(alt.token);
+      for (uint16_t a : alt.atoms)
+        alt.atom_counts[a] += 1;
+      alts.push_back(std::move(alt));
+    }
+    out->push_back(std::move(alts));
+  }
+  return true;
+}
+
+std::vector<uint16_t> CandidateRepTokens(IdsStore& store,
+                                         uint32_t id,
+                                         bool top) {
+  std::vector<uint16_t> out;
+  const uint16_t* tokens = nullptr;
+  uint16_t n = 0;
+  if (top)
+    store.Leaves(id, &tokens, &n);
+  else
+    store.Atomics(id, &tokens, &n);
+  for (uint16_t i = 0; i < n; ++i)
+    out.push_back(store.CanonToken(tokens[i]));
+  if (out.empty()) {
+    uint16_t ct = store.Hot(id).char_token;
+    if (ct != kNoToken)
+      out.push_back(store.CanonToken(ct));
+  }
+  return out;
+}
+
+int64_t ScorePinyinCandidate(IdsStore& store,
+                             uint32_t id,
+                             const PinyinTermAlts& alternatives,
+                             bool top) {
+  std::vector<uint16_t> rep = CandidateRepTokens(store, id, top);
+  std::map<uint16_t, int> counts;
+  for (uint16_t t : rep)
+    counts[t] += 1;
+  std::map<uint16_t, int> available = counts;
+  std::map<uint16_t, int> required;
+  std::vector<uint16_t> chosen;
+
+  for (const auto& alts : alternatives) {
+    const PinyinAlt* chosen_alt = nullptr;
+    const PinyinAlt* fallback_alt = nullptr;
+    int fallback_overlap = -1;
+    for (const auto& alt : alts) {
+      int overlap = 0;
+      bool fit = true;
+      if (top) {
+        auto it = available.find(alt.token);
+        int have = it == available.end() ? 0 : it->second;
+        overlap = std::min(1, have);
+        fit = have >= 1;
+      } else {
+        for (const auto& kv : alt.atom_counts) {
+          auto it = available.find(kv.first);
+          int have = it == available.end() ? 0 : it->second;
+          overlap += std::min(kv.second, have);
+          if (have < kv.second)
+            fit = false;
+        }
+      }
+      if (fit) {
+        chosen_alt = &alt;
+        break;
+      }
+      if (overlap > fallback_overlap) {
+        fallback_alt = &alt;
+        fallback_overlap = overlap;
+      }
+    }
+    if (!chosen_alt)
+      chosen_alt = fallback_alt;
+    if (!chosen_alt)
+      return std::numeric_limits<int64_t>::min();
+
+    if (top) {
+      uint16_t t = chosen_alt->token;
+      required[t] += 1;
+      chosen.push_back(t);
+      auto it = available.find(t);
+      if (it != available.end() && it->second > 0)
+        it->second -= 1;
+    } else {
+      for (uint16_t t : chosen_alt->atoms) {
+        required[t] += 1;
+        chosen.push_back(t);
+        auto it = available.find(t);
+        if (it != available.end() && it->second > 0)
+          it->second -= 1;
+      }
+    }
+  }
+
+  int missing = 0;
+  int extra = 0;
+  for (const auto& kv : required) {
+    auto it = counts.find(kv.first);
+    int have = it == counts.end() ? 0 : it->second;
+    if (have < kv.second)
+      missing += kv.second - have;
+  }
+  for (const auto& kv : counts) {
+    auto it = required.find(kv.first);
+    int need = it == required.end() ? 0 : it->second;
+    if (kv.second > need)
+      extra += kv.second - need;
+  }
+
+  int64_t ordered_bonus = 0;
+  if (chosen.size() == rep.size()) {
+    bool same_order = true;
+    for (size_t i = 0; i < rep.size(); ++i) {
+      if (chosen[i] != rep[i]) {
+        same_order = false;
+        break;
+      }
+    }
+    if (same_order) {
+      ordered_bonus = top ? 20000000 : 15000000;
+    } else if (top) {
+      bool reverse_order = true;
+      const size_t n = rep.size();
+      for (size_t i = 0; i < n; ++i) {
+        if (chosen[i] != rep[n - i - 1]) {
+          reverse_order = false;
+          break;
+        }
+      }
+      if (reverse_order)
+        ordered_bonus = 10000000;
+    }
+  }
+
+  int64_t score = 0;
+  if (missing == 0) {
+    if (extra == 0)
+      score = 50000000 + ordered_bonus;
+    else
+      score = 20000000 - extra * 500000 + ordered_bonus / 2;
+  } else {
+    score = -missing * 5000000 - extra * 500000;
+  }
+
+  int block = store.Hot(id).block;
+  if (block == 0)
+    score += 2000000;
+  else if (block == 1)
+    score += 1000000;
+  return score;
+}
+
+std::vector<uint32_t> RankHybridPinyin(
+    IdsStore& store,
+    std::vector<uint32_t> cands,
+    const std::vector<std::string>& normalized,
+    const std::vector<std::string>& raw,
+    const InputCodec& codec,
+    const hash_set<uint32_t>* exact_ids,
+    const hash_set<uint32_t>* ordered_exact_ids,
+    size_t score_limit) {
+  if (cands.size() <= 1 || normalized.empty())
+    return cands;
+
+  PinyinTermAlts alternatives;
+  if (!BuildPinyinAlternatives(store, codec, normalized, &alternatives)) {
+    return RankHybrid(store, std::move(cands), normalized, raw, exact_ids,
+                      ordered_exact_ids, score_limit);
+  }
+
+  LiteralQuery literal;
+  BuildLiteralQuery(store, raw, &literal);
+  LiteralNodeCache literal_cache;
+
+  size_t limit = std::min<size_t>(cands.size(), score_limit);
+  struct Scored {
+    uint32_t id;
+    int64_t score;
+    int literal;
+    uint32_t freq;
+    size_t index;
+  };
+  std::vector<Scored> scored;
+  scored.reserve(limit);
+  for (size_t i = 0; i < limit; ++i) {
+    int64_t top_score = ScorePinyinCandidate(store, cands[i], alternatives, true);
+    int64_t atom_score =
+        ScorePinyinCandidate(store, cands[i], alternatives, false);
+    int64_t sc = std::max(top_score, atom_score);
+    if (ordered_exact_ids && ordered_exact_ids->count(cands[i]))
+      sc = BoostExactOrderScore(sc);
+    else if (exact_ids && exact_ids->count(cands[i]))
+      sc = BoostExactStructureScore(sc);
+    int literal_hits =
+        literal.needed ? LiteralHits(store, cands[i], literal, &literal_cache)
+                       : 0;
+    scored.push_back({cands[i], sc, literal_hits, store.Hot(cands[i]).freq, i});
+  }
+  std::sort(scored.begin(), scored.end(), [](const Scored& a, const Scored& b) {
+    if (a.literal != b.literal)
+      return a.literal > b.literal;
+    if (a.score != b.score)
+      return a.score > b.score;
+    if (a.freq != b.freq)
+      return a.freq > b.freq;
+    return a.index < b.index;
+  });
+  std::vector<uint32_t> out;
+  out.reserve(cands.size());
+  for (const auto& it : scored)
+    out.push_back(it.id);
+  for (size_t i = limit; i < cands.size(); ++i)
+    out.push_back(cands[i]);
+  return out;
 }
 
 // I 模式单音节完整读音：把该读音的部件本身排到候选最前面。
@@ -1319,10 +1622,18 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
   size_t score_limit = 500;
   if (!exact_set.empty())
     score_limit = std::min<size_t>(cands.size(), 500 + exact_set.size());
-  cands =
-      RankHybrid(store, std::move(cands), normalized, leaves,
-                 exact_set.empty() ? nullptr : &exact_set,
-                 ordered_exact.empty() ? nullptr : &ordered_exact, score_limit);
+  if (pinyin_terms) {
+    cands = RankHybridPinyin(
+        store, std::move(cands), normalized, leaves, codec,
+        exact_set.empty() ? nullptr : &exact_set,
+        ordered_exact.empty() ? nullptr : &ordered_exact, score_limit);
+  } else {
+    cands =
+        RankHybrid(store, std::move(cands), normalized, leaves,
+                   exact_set.empty() ? nullptr : &exact_set,
+                   ordered_exact.empty() ? nullptr : &ordered_exact,
+                   score_limit);
+  }
 
   // I 模式单音节完整读音：该读音的部件本身排在最前。
   if (pinyin_terms) {
