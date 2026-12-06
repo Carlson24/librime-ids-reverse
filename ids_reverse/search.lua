@@ -1,0 +1,1711 @@
+-- ids_reverse/search.lua — 部件分解、倒排求交、结构匹配、多策略排序与 RPN 部件代数引擎。
+--
+-- 承担两套检字引擎的核心算法：
+--   1. I 模式 (`search_components`)：纯字母拼写切分 -> 前缀/音节 token 展开 -> 顶层叶子结构与原子分布双重打分。
+--   2. O 模式 (`search_hybrid`)：逆波兰表达式 (`+` `-` `!`) 求值 -> 部件交集 / 排他过滤 -> 部件频次与字形加权排序。
+--   3. 增量选部 (`get_pinyin_candidates` / `get_component_candidates`)：从 PY_CHAR / PY 映射按字频提取候选部件。
+
+local function create_search_module(text, store_mod)
+  local M = {}
+
+  local INVALID_ID = text.INVALID_ID
+  local NO_TOKEN = text.NO_TOKEN
+  local CANON_EQUIV = text.CANON_EQUIV
+  local ascii_lower = text.ascii_lower
+  local is_ascii_alpha_only = text.is_ascii_alpha_only
+  local decode_next = text.decode_next
+  local cp_to_utf8 = text.cp_to_utf8
+  local utf8_chars = text.utf8_chars
+  local canon = text.canon
+  local boost_exact_structure = text.boost_exact_structure
+  local boost_exact_order = text.boost_exact_order
+  local ctz64 = store_mod.ctz64
+
+  -- 不可再拆分的原子部件白名单（用于部件减法 `-` 与字符串回退分解时的深度截止）。
+  local ATOMIC_COMPONENTS = {
+    ["木"] = true, ["氵"] = true, ["水"] = true, ["火"] = true, ["灬"] = true,
+    ["土"] = true, ["金"] = true, ["钅"] = true, ["日"] = true, ["月"] = true,
+    ["目"] = true, ["口"] = true, ["人"] = true, ["亻"] = true, ["手"] = true,
+    ["扌"] = true, ["心"] = true, ["忄"] = true, ["女"] = true, ["子"] = true,
+    ["艹"] = true, ["言"] = true, ["讠"] = true, ["石"] = true, ["田"] = true,
+    ["山"] = true, ["刀"] = true, ["刂"] = true, ["力"] = true, ["又"] = true,
+    ["十"] = true, ["大"] = true, ["小"] = true, ["工"] = true, ["弓"] = true,
+    ["广"] = true, ["门"] = true, ["马"] = true, ["鸟"] = true, ["鱼"] = true,
+    ["虫"] = true, ["犭"] = true, ["犬"] = true, ["辶"] = true, ["宀"] = true,
+    ["冖"] = true, ["竹"] = true, ["⺮"] = true, ["米"] = true,
+    ["糸"] = true, ["纟"] = true, ["车"] = true, ["足"] = true, ["⻊"] = true,
+    ["雨"] = true, ["页"] = true, ["酉"] = true, ["贝"] = true, ["走"] = true,
+    ["身"] = true, ["辰"] = true, ["阝"] = true,
+    ["阜"] = true, ["方"] = true, ["斤"] = true, ["止"] = true, ["歹"] = true,
+    ["毛"] = true, ["氏"] = true, ["气"] = true, ["白"] = true,
+    ["皮"] = true, ["皿"] = true, ["矢"] = true, ["示"] = true, ["礻"] = true,
+    ["禾"] = true, ["立"] = true, ["舟"] = true, ["艮"] = true,
+    ["见"] = true, ["角"] = true, ["豆"] = true, ["豕"] = true,
+    ["豸"] = true, ["赤"] = true, ["革"] = true, ["风"] = true,
+    ["飞"] = true, ["饣"] = true, ["首"] = true,
+    ["骨"] = true, ["鬼"] = true, ["鼎"] = true, ["鼓"] = true,
+    ["鼠"] = true, ["鼻"] = true, ["齐"] = true, ["齿"] = true, ["龙"] = true,
+    ["龟"] = true, ["几"] = true, ["八"] = true, ["巴"] = true, ["电"] = true,
+    ["习"] = true,
+    ["⺡"] = true, ["⺣"] = true, ["⺅"] = true, ["龵"] = true, ["⺖"] = true,
+    ["⺾"] = true, ["⺬"] = true, ["⺭"] = true, ["⻐"] = true, ["⻠"] = true,
+    ["⺰"] = true, ["⺲"] = true, ["⻌"] = true, ["⻖"] = true, ["⺩"] = true,
+    ["⺙"] = true, ["⺹"] = true, ["⺫"] = true, ["⺉"] = true, ["⺶"] = true,
+    ["㇒"] = true, ["㇐"] = true, ["㇑"] = true, ["㇔"] = true, ["㇏"] = true,
+    ["㇀"] = true, ["乛"] = true, ["亅"] = true,
+  }
+
+  local MAX_TOKENS_PER_TERM = 16
+  local MAX_EXACT_COMBINATIONS = 4096
+  local MAX_COMPONENT_FRONT = 256
+
+  local function rd32_buf(buf, off)
+    return (string.unpack("<I4", buf, off + 1))
+  end
+
+  local function strip_space(s)
+    return (s:gsub("[ \t\r\n]", ""))
+  end
+
+  local function add_count(map, key)
+    map[key] = (map[key] or 0) + 1
+  end
+
+  -- -------------------------------------------------------------------------
+  -- 有界查询缓存（分段缓存 / 部件前缀缓存 / 整句检索缓存）
+  -- -------------------------------------------------------------------------
+
+  local prefix_cache = {}
+  local hybrid_cache = {}
+
+  local function cache_get(cache, key)
+    return cache[key]
+  end
+
+  local function cache_put(cache, key, value, limit)
+    local n = cache["\0n"] or 0
+    if cache[key] == nil then n = n + 1 end
+    if limit and n > limit then
+      for k in pairs(cache) do
+        if k ~= "\0n" then cache[k] = nil end
+      end
+      n = 1
+    end
+    cache["\0n"] = n
+    cache[key] = value
+  end
+
+  --- 清空全局查询缓存与 Codec 分段缓存（切换方案或重载测试时调用）。
+  function M.clear_query_caches(codec_mod)
+    if codec_mod and codec_mod.clear_cache then codec_mod.clear_cache() end
+    for _, cache in ipairs({ prefix_cache, hybrid_cache }) do
+      for k in pairs(cache) do cache[k] = nil end
+    end
+  end
+
+  local function disabled_cache_key(disabled)
+    if not disabled or next(disabled) == nil then return "" end
+    local ks = {}
+    for b in pairs(disabled) do ks[#ks + 1] = b end
+    table.sort(ks)
+    return ":blk=" .. table.concat(ks, ",")
+  end
+
+  local function filter_blocks(store, ids, disabled_blocks)
+    if not disabled_blocks or #ids == 0 then return ids end
+    local out = {}
+    for _, id in ipairs(ids) do
+      if not disabled_blocks[store:hot_block(id)] then
+        out[#out + 1] = id
+      end
+    end
+    return out
+  end
+
+  -- -------------------------------------------------------------------------
+  -- 部件归一化、字形分解与位图求交
+  -- -------------------------------------------------------------------------
+
+  --- 将用户输入项（编码或单字/偏旁）归一为规范部件名。
+  function M.normalize_component(store, raw, codec)
+    local s = strip_space(raw)
+    if s == "" then return s end
+    local decoded = codec:decode_exact(s)
+    if #decoded > 0 then return canon(decoded[1]) end
+    return canon(s)
+  end
+
+  local function top_leaves_by_id(store, id, preserve_glyph)
+    local leaves = {}
+    if id == INVALID_ID then return leaves end
+    for _, t in ipairs(store:leaves(id)) do
+      local tt = preserve_glyph and t or store:canon_token(t)
+      local s = store:token_str_of(tt)
+      if s ~= "" then leaves[#leaves + 1] = s end
+    end
+    if #leaves == 0 then
+      local cp = store:cp_of_id(id)
+      if cp ~= 0 then
+        local c = cp_to_utf8(cp)
+        leaves[1] = preserve_glyph and c or canon(c)
+      end
+    end
+    return leaves
+  end
+
+  local function top_leaves_of_component(store, comp, preserve_glyph)
+    local chars = utf8_chars(comp)
+    if #chars ~= 1 then
+      return { preserve_glyph and comp or canon(comp) }
+    end
+    local cp = decode_next(comp, 0)
+    local id = store:id_of_cp(cp)
+    if id == INVALID_ID then
+      return { preserve_glyph and comp or canon(comp) }
+    end
+    local leaves = top_leaves_by_id(store, id, preserve_glyph)
+    if #leaves == 0 then
+      leaves[1] = preserve_glyph and comp or canon(comp)
+    end
+    return leaves
+  end
+
+  local function atomic_decomposition(store, comp, cache, depth)
+    local ch = canon(comp)
+    local hit = cache[ch]
+    if hit then return hit end
+    if depth > 2 or ATOMIC_COMPONENTS[ch] then
+      local r = { ch }
+      cache[ch] = r
+      return r
+    end
+    local leaves = top_leaves_of_component(store, ch)
+    if #leaves <= 1 then
+      local r = { ch }
+      cache[ch] = r
+      return r
+    end
+    local out = {}
+    for _, leaf in ipairs(leaves) do
+      if leaf == ch then
+        out[#out + 1] = leaf
+      else
+        local sub = atomic_decomposition(store, leaf, cache, depth + 1)
+        for _, x in ipairs(sub) do out[#out + 1] = x end
+      end
+    end
+    cache[ch] = out
+    return out
+  end
+
+  -- 原始字形分解节点：保留 LEAVES 原始 token，用于“输入原生偏旁时优先匹配同形字”排序。
+  local function collect_literal_token_nodes(store, token, cache, depth, out)
+    local depth_cache = cache[depth]
+    if not depth_cache then
+      depth_cache = {}
+      cache[depth] = depth_cache
+    end
+    local hit = depth_cache[token]
+    if hit then
+      for _, x in ipairs(hit) do out[#out + 1] = x end
+      return
+    end
+    local nodes = { token }
+    if depth <= 2 and not store:is_atomic_token(store:canon_token(token)) then
+      local cp = store:token_cp_of(token)
+      local id = cp ~= 0 and store:id_of_cp(cp) or INVALID_ID
+      if id ~= INVALID_ID then
+        local leaves = store:leaves(id)
+        if #leaves > 1 then
+          for _, child in ipairs(leaves) do
+            if child ~= token then
+              collect_literal_token_nodes(store, child, cache, depth + 1, nodes)
+            end
+          end
+        end
+      end
+    end
+    depth_cache[token] = nodes
+    for _, x in ipairs(nodes) do out[#out + 1] = x end
+  end
+
+  local function literal_hits(store, id, q_counts, cache)
+    local nodes = {}
+    for _, token in ipairs(store:leaves(id)) do
+      collect_literal_token_nodes(store, token, cache, 0, nodes)
+    end
+    local counts = {}
+    for _, n in ipairs(nodes) do counts[n] = (counts[n] or 0) + 1 end
+    local hits = 0
+    for q, need in pairs(q_counts) do
+      hits = hits + math.min(need, counts[q] or 0)
+    end
+    return hits
+  end
+
+  local function bitmap_intersect_words(store, term_words, disabled_blocks)
+    local words_count = (store.num_chars + 63) >> 6
+    local num_chars = store.num_chars
+    local n_terms = #term_words
+    local all_single = true
+    for i = 1, n_terms do
+      if #term_words[i] ~= 1 then all_single = false; break end
+    end
+    local result = {}
+    local function emit_word(acc, w)
+      local base_id = (w - 1) * 64
+      while acc ~= 0 do
+        local lsb = acc & -acc
+        local id = base_id + ctz64(lsb)
+        if id < num_chars then
+          if not disabled_blocks or not disabled_blocks[store:hot_block(id)] then
+            result[#result + 1] = id
+          end
+        end
+        acc = acc ~ lsb
+      end
+    end
+
+    if all_single then
+      if n_terms == 2 then
+        local w1, w2 = term_words[1][1], term_words[2][1]
+        for w = 1, words_count do
+          local acc = w1[w] & w2[w]
+          if acc ~= 0 then emit_word(acc, w) end
+        end
+      elseif n_terms == 3 then
+        local w1, w2, w3 = term_words[1][1], term_words[2][1], term_words[3][1]
+        for w = 1, words_count do
+          local acc = w1[w] & w2[w] & w3[w]
+          if acc ~= 0 then emit_word(acc, w) end
+        end
+      else
+        local s1 = term_words[1][1]
+        for w = 1, words_count do
+          local acc = s1[w]
+          if acc ~= 0 then
+            for i = 2, n_terms do
+              acc = acc & term_words[i][1][w]
+              if acc == 0 then break end
+            end
+            if acc ~= 0 then emit_word(acc, w) end
+          end
+        end
+      end
+      return result
+    end
+
+    for w = 1, words_count do
+      local tw1 = term_words[1]
+      local acc = tw1[1][w]
+      for j = 2, #tw1 do acc = acc | tw1[j][w] end
+      if acc ~= 0 then
+        for i = 2, n_terms do
+          local twi = term_words[i]
+          local v = twi[1][w]
+          for j = 2, #twi do v = v | twi[j][w] end
+          acc = acc & v
+          if acc == 0 then break end
+        end
+        if acc ~= 0 then emit_word(acc, w) end
+      end
+    end
+    return result
+  end
+
+  local function keys_for_term(store, term, count, codec, allow_prefix)
+    local keys = {}
+    local function add_token(t)
+      local e
+      -- 按重数由高到低收敛回退，避免仅按 count=1 回退时扫描过大桶。
+      for m = count, 1, -1 do
+        e = store:find_key_by_token(t, m)
+        if e then break end
+      end
+      if e then keys[#keys + 1] = e end
+    end
+    local t = store:find_token(term)
+    if t ~= nil then
+      add_token(t)
+      if #keys > 0 then return keys end
+    end
+    local pit = store.py_map[term]
+    if pit then
+      for _, token in ipairs(pit) do add_token(token) end
+      if #keys > 0 then return keys end
+    end
+    local rt = store:resolve_term(term)
+    if rt ~= nil then add_token(rt) end
+    if #keys > 0 or not allow_prefix or not codec
+       or not is_ascii_alpha_only(term) then
+      return keys
+    end
+    -- I 模式前缀码：term 仅为编码前缀时展开为所有以它开头的部件 token。
+    local expanded = {}
+    for _, pinyin in ipairs(codec:decode_prefix(ascii_lower(term))) do
+      local tokens = store.py_map[pinyin]
+      if tokens then
+        for _, token in ipairs(tokens) do
+          if not expanded[token] then
+            expanded[token] = true
+            add_token(token)
+          end
+        end
+      end
+    end
+    return keys
+  end
+
+  local function intersect_postings(store, terms, counts, codec, allow_prefix)
+    if #terms == 0 then return {} end
+    local term_keys = {}
+    local seed_index, seed_size = 1, math.maxinteger
+    local max_entries = 0
+    local has_bitmap = false
+    for i, term in ipairs(terms) do
+      local tk = { entries = {}, total = 0 }
+      local seen_keys = {}
+      for _, e in ipairs(keys_for_term(store, term, counts[i], codec, allow_prefix)) do
+        if not seen_keys[e] then
+          seen_keys[e] = true
+          if e and e.full_cnt > 0 then
+            tk.entries[#tk.entries + 1] = e
+            tk.total = tk.total + e.full_cnt
+            if e.kind == 1 then has_bitmap = true end
+          end
+        end
+      end
+      if #tk.entries == 0 then return {} end
+      if #tk.entries > max_entries then max_entries = #tk.entries end
+      term_keys[i] = tk
+      if tk.total < seed_size then
+        seed_size = tk.total
+        seed_index = i
+      end
+    end
+
+    local prefix_tag = (allow_prefix and codec)
+        and ("P\1" .. codec.id .. "\1") or "E\1"
+    local function term_words_for(i)
+      local ck = prefix_tag .. terms[i] .. "\1" .. tostring(counts[i])
+      return store:fold_entries_words(term_keys[i].entries, ck)
+    end
+
+    if seed_size > 64 then
+      local term_words = {}
+      for i = 1, #term_keys do
+        term_words[i] = { term_words_for(i) }
+      end
+      return bitmap_intersect_words(store, term_words, nil)
+    end
+
+    if has_bitmap or max_entries > 4 then
+      local other_words = {}
+      for i = 1, #term_keys do
+        if i ~= seed_index then
+          other_words[#other_words + 1] = term_words_for(i)
+        end
+      end
+      local result, seed_seen = {}, {}
+      local need_dedup = #term_keys[seed_index].entries > 1
+      local n_other = #other_words
+      for _, se in ipairs(term_keys[seed_index].entries) do
+        store:for_each_full(se, function(id)
+          if need_dedup then
+            if seed_seen[id] then return true end
+            seed_seen[id] = true
+          end
+          local wi = (id >> 6) + 1
+          local mask = 1 << (id & 63)
+          for j = 1, n_other do
+            if (other_words[j][wi] & mask) == 0 then return true end
+          end
+          result[#result + 1] = id
+          return true
+        end)
+      end
+      return result
+    end
+
+    -- 小集合双指针合并求交，零位图展开。
+    local result, seed_seen = {}, {}
+    local need_dedup = #term_keys[seed_index].entries > 1
+    local cursor, other_bufs = {}, {}
+    for i = 1, #term_keys do
+      cursor[i] = {}
+      other_bufs[i] = {}
+      for j = 1, #term_keys[i].entries do
+        cursor[i][j] = 0
+        if i ~= seed_index then
+          local other = term_keys[i].entries[j]
+          if other.kind == 0 then
+            other_bufs[i][j] = store:read_slice(store.post_off + other.full_off,
+                                                other.full_cnt * 4)
+          end
+        end
+      end
+    end
+
+    for _, se in ipairs(term_keys[seed_index].entries) do
+      for i = 1, #term_keys do
+        for j = 1, #cursor[i] do cursor[i][j] = 0 end
+      end
+      store:for_each_full(se, function(id)
+        if need_dedup then
+          if seed_seen[id] then return true end
+          seed_seen[id] = true
+        end
+        for i = 1, #term_keys do
+          if i ~= seed_index then
+            local matched = false
+            local entries = term_keys[i].entries
+            for j = 1, #entries do
+              local other = entries[j]
+              local obuf = other_bufs[i][j]
+              local p = cursor[i][j]
+              while p < other.full_cnt and rd32_buf(obuf, p * 4) < id do
+                p = p + 1
+              end
+              cursor[i][j] = p
+              if p < other.full_cnt and rd32_buf(obuf, p * 4) == id then
+                matched = true
+                break
+              end
+            end
+            if not matched then return true end
+          end
+        end
+        result[#result + 1] = id
+        return true
+      end)
+    end
+    return result
+  end
+
+  -- -------------------------------------------------------------------------
+  -- 逆波兰部件后缀代数 (+ / - / !)
+  -- -------------------------------------------------------------------------
+
+  local function normalize_algebra_item(store, raw, codec)
+    local s = strip_space(raw)
+    if #utf8_chars(s) == 1 then return s end
+    return M.normalize_component(store, s, codec)
+  end
+
+  local function subtract_character(store, base, neg, depth, from_leaf)
+    local norm_base = canon(base)
+    local norm_neg = canon(neg)
+    if norm_base == norm_neg then return {} end
+    local atomic = ATOMIC_COMPONENTS[base] == true
+    if not atomic and from_leaf then atomic = ATOMIC_COMPONENTS[norm_base] == true end
+    if depth > 3 or atomic then return nil end
+
+    local leaves = top_leaves_of_component(store, base, true)
+    if #leaves <= 1 and #leaves > 0 and canon(leaves[1]) == norm_base then
+      return nil
+    end
+
+    for i = 1, #leaves do
+      if canon(leaves[i]) == norm_neg then
+        table.remove(leaves, i)
+        return leaves
+      end
+    end
+
+    local new_leaves = {}
+    local sub_done = false
+    for _, leaf in ipairs(leaves) do
+      if not sub_done then
+        local sub = subtract_character(store, leaf, norm_neg, depth + 1, true)
+        if sub then
+          for _, x in ipairs(sub) do new_leaves[#new_leaves + 1] = x end
+          sub_done = true
+        else
+          new_leaves[#new_leaves + 1] = leaf
+        end
+      else
+        new_leaves[#new_leaves + 1] = leaf
+      end
+    end
+    if sub_done then return new_leaves end
+    return nil
+  end
+
+  local function apply_single_subtraction(store, current, neg)
+    for i = 1, #current do
+      local sub = subtract_character(store, current[i], neg, 0, false)
+      if sub then
+        local out = {}
+        for j = 1, i - 1 do out[#out + 1] = current[j] end
+        for _, x in ipairs(sub) do out[#out + 1] = x end
+        for j = i + 1, #current do out[#out + 1] = current[j] end
+        return out
+      end
+    end
+    for i = 1, #current do
+      if canon(current[i]) == canon(neg) then
+        local out = {}
+        for j = 1, #current do
+          if j ~= i then out[#out + 1] = current[j] end
+        end
+        return out
+      end
+    end
+    return current
+  end
+
+  local function is_operand_separator(c)
+    return c == "'" or c == " " or c == "\t" or c == "\r" or c == "\n"
+           or c == "." or c == "_"
+  end
+
+  local function clean_operand_text(s)
+    local out = {}
+    for i = 1, #s do
+      local c = s:sub(i, i)
+      if not is_operand_separator(c) then out[#out + 1] = c end
+    end
+    return table.concat(out)
+  end
+
+  local function expand_rpn_operand(store, raw, codec)
+    local s = clean_operand_text(strip_space(raw))
+    if s == "" then return nil end
+
+    if is_ascii_alpha_only(s) then
+      local item = normalize_algebra_item(store, s, codec)
+      if item == "" then return nil end
+      return { components = { item }, excludes = {}, has_sub = false,
+               plus_after_sub = false }
+    end
+
+    local tokens, has_operator = {}, false
+    local pos = 0
+    while pos < #s do
+      local c = s:sub(pos + 1, pos + 1)
+      if c == "+" or c == "-" or c == "!" then
+        tokens[#tokens + 1] = c
+        has_operator = true
+        pos = pos + 1
+      else
+        local b = s:byte(pos + 1)
+        if not b or b < 0x80 then return nil end
+        local start = pos
+        local cp
+        cp, pos = decode_next(s, pos)
+        if cp == 0 or pos == start then return nil end
+        tokens[#tokens + 1] = s:sub(start + 1, pos)
+      end
+    end
+    if #tokens == 0 then return nil end
+    if not has_operator then
+      return { components = tokens, excludes = {}, has_sub = false,
+               plus_after_sub = false }
+    end
+
+    local comps, ex, pure_sub, has_sub = M.evaluate_rpn_layers(store, tokens, codec)
+    if not comps then return nil end
+    return {
+      components = comps,
+      excludes = ex,
+      has_sub = has_sub,
+      plus_after_sub = has_sub and not pure_sub,
+    }
+  end
+
+  --- 求值逆波兰部件表达式，返回 `(正选部件, 排除部件, 是否纯减法, 是否含减法)`。
+  function M.evaluate_rpn_layers(store, components, codec)
+    local stack = {}
+    local excludes = {}
+
+    for _, token in ipairs(components) do
+      if token == "+" or token == "-" then
+        if #stack < 2 then return nil end
+        local b = table.remove(stack)
+        local a = table.remove(stack)
+        if token == "+" then
+          if a.has_sub or b.has_sub then a.plus_after_sub = true end
+          a.has_sub = a.has_sub or b.has_sub
+          a.plus_after_sub = a.plus_after_sub or b.plus_after_sub
+          for _, c in ipairs(b.components) do
+            a.components[#a.components + 1] = c
+          end
+          for _, e in ipairs(b.excludes) do
+            a.excludes[#a.excludes + 1] = e
+          end
+        else
+          for _, item in ipairs(b.components) do
+            a.components = apply_single_subtraction(store, a.components, item)
+          end
+          a.has_sub = true
+          a.plus_after_sub = a.plus_after_sub or b.plus_after_sub
+          for _, e in ipairs(b.excludes) do
+            a.excludes[#a.excludes + 1] = e
+          end
+        end
+        stack[#stack + 1] = a
+      elseif token == "!" then
+        if #stack == 0 then return nil end
+        local value = table.remove(stack)
+        for _, c in ipairs(value.components) do excludes[#excludes + 1] = c end
+        for _, e in ipairs(value.excludes) do excludes[#excludes + 1] = e end
+      else
+        local value = expand_rpn_operand(store, token, codec)
+        if not value then return nil end
+        stack[#stack + 1] = value
+      end
+    end
+
+    local result_has_sub = false
+    local result_plus_after_sub = false
+    local result_components = {}
+    for _, value in ipairs(stack) do
+      for _, e in ipairs(value.excludes) do excludes[#excludes + 1] = e end
+      result_has_sub = result_has_sub or value.has_sub
+      result_plus_after_sub = result_plus_after_sub or value.plus_after_sub
+    end
+
+    -- 结尾是减法且栈内仍有多个操作数时，展示刚计算出的栈顶差值而非将各栈元素强行求交。
+    local pure_sub
+    local last_is_sub = #components > 0 and components[#components] == "-"
+    if last_is_sub and #stack > 1 then
+      local top = stack[#stack]
+      result_components = top.components
+      result_has_sub = top.has_sub
+      pure_sub = top.has_sub and not top.plus_after_sub
+    else
+      for _, value in ipairs(stack) do
+        for _, c in ipairs(value.components) do
+          result_components[#result_components + 1] = c
+        end
+      end
+      pure_sub = #stack == 1 and result_has_sub and not result_plus_after_sub
+    end
+    return result_components, excludes, pure_sub, result_has_sub
+  end
+
+  local function pure_subtraction_results(store, components)
+    local results = {}
+    local seen_comp, seen_id = {}, {}
+    for _, c in ipairs(components) do
+      local key = canon(c)
+      if not seen_comp[key] then
+        seen_comp[key] = true
+        if #utf8_chars(c) == 1 then
+          local cp = decode_next(c, 0)
+          local id = store:id_of_cp(cp)
+          if id == INVALID_ID and key ~= c then
+            id = store:id_of_cp(decode_next(key, 0))
+          end
+          if id ~= INVALID_ID and not seen_id[id] then
+            seen_id[id] = true
+            results[#results + 1] = id
+          end
+        end
+      end
+    end
+    return results
+  end
+
+  local function build_exclude_entries(store, excludes, codec)
+    local out = { postings = {}, self_ids = {} }
+    local seen_keys, seen_ids = {}, {}
+    local function add_id(id)
+      if id ~= INVALID_ID and not seen_ids[id] then
+        seen_ids[id] = true
+        out.self_ids[#out.self_ids + 1] = id
+      end
+    end
+    local function add_term_id(term)
+      if #utf8_chars(term) ~= 1 then return end
+      local cp = decode_next(term, 0)
+      if cp ~= 0 then add_id(store:id_of_cp(cp)) end
+    end
+    for _, term in ipairs(excludes) do
+      for _, e in ipairs(keys_for_term(store, term, 1, codec, false)) do
+        if not seen_keys[e] then
+          seen_keys[e] = true
+          out.postings[#out.postings + 1] = e
+        end
+      end
+      add_term_id(term)
+      local cn = canon(term)
+      if cn ~= term then add_term_id(cn) end
+      local pit = store.py_map[term]
+      if pit then
+        for _, t in ipairs(pit) do
+          local cp = store:token_cp_of(t)
+          if cp ~= 0 then add_id(store:id_of_cp(cp)) end
+        end
+      end
+    end
+    table.sort(out.self_ids)
+    local uniq = {}
+    local last
+    for _, id in ipairs(out.self_ids) do
+      if id ~= last then uniq[#uniq + 1] = id; last = id end
+    end
+    out.self_ids = uniq
+    return out
+  end
+
+  local function remove_excluded(store, entries, ids)
+    if not entries or (#entries.postings == 0 and #entries.self_ids == 0)
+       or #ids == 0 then
+      return ids
+    end
+    local self_set = entries._self_set
+    if not self_set and #entries.self_ids > 0 then
+      self_set = {}
+      for _, sid in ipairs(entries.self_ids) do self_set[sid] = true end
+      entries._self_set = self_set
+    end
+    local ex_words = entries._words
+    if not ex_words and #entries.postings > 4 and #ids > 16 then
+      ex_words = store:fold_entries_words(entries.postings, nil)
+      entries._words = ex_words
+    end
+    local out = {}
+    if ex_words then
+      for _, id in ipairs(ids) do
+        if not (self_set and self_set[id]) then
+          local wi = (id >> 6) + 1
+          if (ex_words[wi] & (1 << (id & 63))) == 0 then
+            out[#out + 1] = id
+          end
+        end
+      end
+    else
+      for _, id in ipairs(ids) do
+        if not (self_set and self_set[id]) then
+          local hit = false
+          for _, e in ipairs(entries.postings) do
+            if store:full_contains(e, id) then hit = true; break end
+          end
+          if not hit then out[#out + 1] = id end
+        end
+      end
+    end
+    return out
+  end
+
+  -- -------------------------------------------------------------------------
+  -- 精确结构采集与多种打分排序策略
+  -- -------------------------------------------------------------------------
+
+  local function finalize_candidate_score(store, id, missing, extra, ordered_bonus)
+    local score
+    if missing == 0 then
+      if extra == 0 then
+        score = 50000000 + ordered_bonus
+      else
+        score = 20000000 - extra * 500000 + ordered_bonus // 2
+      end
+    else
+      score = -missing * 5000000 - extra * 500000
+    end
+    local block = store:hot_block(id)
+    if block == 0 then score = score + 2000000
+    elseif block == 1 then score = score + 1000000 end
+    return score
+  end
+
+  local function build_literal_query(store, raw, normalized)
+    local counts, needed = {}, false
+    for _, r in ipairs(raw or normalized) do
+      for _, ch in ipairs(utf8_chars(r)) do
+        if not is_ascii_alpha_only(ch) then
+          local t = store:find_token(ch)
+          if t ~= nil then counts[t] = (counts[t] or 0) + 1 end
+          if CANON_EQUIV[ch] then needed = true end
+        end
+      end
+    end
+    return counts, needed
+  end
+
+  local function sort_hybrid_limit(store, cands, scores, lits, limit)
+    local idx, freqs = {}, {}
+    for i = 1, limit do
+      idx[i] = i
+      freqs[i] = store:hot_freq(cands[i])
+    end
+    table.sort(idx, function(a, b)
+      if lits then
+        local la, lb = lits[a], lits[b]
+        if la ~= lb then return la > lb end
+      end
+      local sa, sb = scores[a], scores[b]
+      if sa ~= sb then return sa > sb end
+      local fa, fb = freqs[a], freqs[b]
+      if fa ~= fb then return fa > fb end
+      return a < b
+    end)
+    local out = {}
+    for i = 1, limit do out[i] = cands[idx[i]] end
+    for i = limit + 1, #cands do out[i] = cands[i] end
+    return out
+  end
+
+  --- 统一排序骨架：对前 limit 个候选打分、叠加精确结构/顺序奖励与原字形偏好后重排。
+  local function rank_with_scorer(store, cands, raw, normalized, exact_ids,
+                                  ordered_exact_ids, score_limit, score_fn)
+    local limit = math.min(#cands, score_limit or 500)
+    local q_counts, needs_literal = build_literal_query(store, raw, normalized)
+    local lit_cache = store.literal_token_cache
+    local scores = {}
+    local lits = needs_literal and {} or nil
+    for i = 1, limit do
+      local id = cands[i]
+      local sc = score_fn(id)
+      if ordered_exact_ids and ordered_exact_ids[id] then
+        sc = boost_exact_order(sc)
+      elseif exact_ids and exact_ids[id] then
+        sc = boost_exact_structure(sc)
+      end
+      scores[i] = sc
+      if lits then lits[i] = literal_hits(store, id, q_counts, lit_cache) end
+    end
+    return sort_hybrid_limit(store, cands, scores, lits, limit)
+  end
+
+  -- Token 版与字符串版 O 模式排序 -----------------------------------------
+
+  local function add_token_count(counts, token)
+    for _, c in ipairs(counts) do
+      if c.token == token then c.count = c.count + 1; return end
+    end
+    counts[#counts + 1] = { token = token, count = 1 }
+  end
+
+  local function build_query_atoms(store, normalized)
+    local q = { norm = {}, counts = {}, seq = {} }
+    for _, raw in ipairs(normalized) do
+      local c = canon(raw)
+      local t = store:resolve_term(c)
+      if t == nil then return nil end
+      local cp = store:token_cp_of(t)
+      local id = cp ~= 0 and store:id_of_cp(cp) or INVALID_ID
+      if id == INVALID_ID then return nil end
+      q.norm[#q.norm + 1] = store:canon_token(t)
+      local atoms = store:atomics(id)
+      if #atoms == 0 then return nil end
+      for _, atom in ipairs(atoms) do
+        add_token_count(q.counts, atom)
+        q.seq[#q.seq + 1] = atom
+      end
+    end
+    if #q.seq == 0 then return nil end
+    return q
+  end
+
+  local function score_hybrid_tokens(store, id, q)
+    local leaves = store:leaves(id)
+    local atoms = store:atomics(id)
+    local n_atoms = #atoms
+    local missing_count, matched_sum = 0, 0
+    for j = 1, #q.counts do
+      local c = q.counts[j]
+      local tok, req = c.token, c.count
+      local avail = 0
+      for i = 1, n_atoms do
+        if atoms[i] == tok then avail = avail + 1 end
+      end
+      if avail < req then
+        missing_count = missing_count + req - avail
+        matched_sum = matched_sum + avail
+      else
+        matched_sum = matched_sum + req
+      end
+    end
+    local extra_count = n_atoms - matched_sum
+
+    local ordered_bonus = 0
+    local q_norm = q.norm
+    local n_norm = #q_norm
+    local match_macro = (#leaves == n_norm)
+    if match_macro then
+      for i = 1, n_norm do
+        if store:canon_token(leaves[i]) ~= q_norm[i] then
+          match_macro = false; break
+        end
+      end
+    end
+    local match_macro_rev = false
+    if not match_macro and #leaves == n_norm then
+      match_macro_rev = true
+      for i = 1, n_norm do
+        if store:canon_token(leaves[i]) ~= q_norm[n_norm - i + 1] then
+          match_macro_rev = false; break
+        end
+      end
+    end
+    if match_macro then
+      ordered_bonus = 20000000
+    elseif match_macro_rev then
+      ordered_bonus = 10000000
+    elseif #q.seq == n_atoms then
+      local seq_match = true
+      for i = 1, n_atoms do
+        if q.seq[i] ~= atoms[i] then seq_match = false; break end
+      end
+      if seq_match then ordered_bonus = 15000000 end
+    end
+
+    return finalize_candidate_score(store, id, missing_count, extra_count, ordered_bonus)
+  end
+
+  local function rank_hybrid_strings(store, cands, normalized, raw, exact_ids,
+                                     ordered_exact_ids, score_limit)
+    local user_atomics, user_atomic_seq, cache, norm_input = {}, {}, {}, {}
+    for _, item in ipairs(normalized) do
+      local c = canon(item)
+      norm_input[#norm_input + 1] = c
+      for _, a in ipairs(atomic_decomposition(store, c, cache, 0)) do
+        add_count(user_atomics, a)
+        user_atomic_seq[#user_atomic_seq + 1] = a
+      end
+    end
+
+    return rank_with_scorer(store, cands, raw, normalized, exact_ids,
+                            ordered_exact_ids, score_limit, function(id)
+      local cp = store:cp_of_id(id)
+      local ch = cp_to_utf8(cp)
+      local cand_leaves = top_leaves_by_id(store, id)
+      local cand_atomic_list = atomic_decomposition(store, ch, cache, 0)
+      local cand_atomics = {}
+      for _, a in ipairs(cand_atomic_list) do add_count(cand_atomics, a) end
+
+      local missing_count = 0
+      for k, v in pairs(user_atomics) do
+        local avail = cand_atomics[k] or 0
+        if avail < v then missing_count = missing_count + v - avail end
+      end
+      local extra_count = 0
+      for k, v in pairs(cand_atomics) do
+        local req = user_atomics[k] or 0
+        if v > req then extra_count = extra_count + v - req end
+      end
+
+      local ordered_bonus = 0
+      local match_macro = (#cand_leaves == #norm_input)
+      if match_macro then
+        for i = 1, #norm_input do
+          if cand_leaves[i] ~= norm_input[i] then match_macro = false; break end
+        end
+      end
+      local match_macro_rev = false
+      if not match_macro and #cand_leaves == #norm_input then
+        match_macro_rev = true
+        local n = #norm_input
+        for i = 1, n do
+          if cand_leaves[i] ~= norm_input[n - i + 1] then
+            match_macro_rev = false; break
+          end
+        end
+      end
+      if match_macro then
+        ordered_bonus = 20000000
+      elseif match_macro_rev then
+        ordered_bonus = 10000000
+      elseif #user_atomic_seq == #cand_atomic_list then
+        local seq_match = true
+        for i = 1, #user_atomic_seq do
+          if user_atomic_seq[i] ~= cand_atomic_list[i] then
+            seq_match = false; break
+          end
+        end
+        if seq_match then ordered_bonus = 15000000 end
+      end
+
+      return finalize_candidate_score(store, id, missing_count, extra_count, ordered_bonus)
+    end)
+  end
+
+  local function rank_hybrid(store, cands, normalized, raw, exact_ids,
+                             ordered_exact_ids, score_limit)
+    if #cands <= 1 or #normalized == 0 then return cands end
+    local q = build_query_atoms(store, normalized)
+    if not q then
+      return rank_hybrid_strings(store, cands, normalized, raw, exact_ids,
+                                 ordered_exact_ids, score_limit)
+    end
+    return rank_with_scorer(store, cands, raw, normalized, exact_ids,
+                            ordered_exact_ids, score_limit, function(id)
+      return score_hybrid_tokens(store, id, q)
+    end)
+  end
+
+  -- 顶层叶子结构多音节全组合采集 ------------------------------------------
+
+  local function expand_term_tokens(store, term, pinyin_terms, limit)
+    local out, seen = {}, {}
+    local function push(t)
+      t = store:canon_token(t)
+      if not seen[t] and #out < limit then
+        seen[t] = true
+        out[#out + 1] = t
+      end
+    end
+    if pinyin_terms and is_ascii_alpha_only(term) then
+      local tokens = store.py_map[ascii_lower(term)]
+      if not tokens then return out end
+      for _, t in ipairs(tokens) do push(t) end
+      return out
+    end
+    local t = store:resolve_term(term)
+    if t ~= nil then push(t) end
+    return out
+  end
+
+  local function collect_exact_structures(store, normalized, pinyin_terms)
+    local choices = {}
+    for _, term in ipairs(normalized) do
+      local tokens = expand_term_tokens(store, term, pinyin_terms,
+                                        MAX_TOKENS_PER_TERM)
+      if #tokens == 0 then return {}, {} end
+      choices[#choices + 1] = tokens
+    end
+    if #choices == 0 then return {}, {} end
+
+    local exact, exact_seen, ordered = {}, {}, {}
+    local seen_multisets = {}
+    local idx = {}
+    for i = 1, #choices do idx[i] = 1 end
+
+    for _ = 1, MAX_EXACT_COMBINATIONS do
+      local combo, multiset = {}, {}
+      for i = 1, #choices do
+        local tok = choices[i][idx[i]]
+        combo[i] = tok
+        multiset[i] = tok
+      end
+      -- LEAF_STRUCT 按多重集索引；同集合不同排列只查一次结构库。
+      table.sort(multiset)
+      local key = table.concat(multiset, ",")
+      if not seen_multisets[key] then
+        seen_multisets[key] = true
+        for _, id in ipairs(store:lookup_leaf_structure(combo)) do
+          if not exact_seen[id] then
+            exact_seen[id] = true
+            exact[#exact + 1] = id
+          end
+        end
+      end
+
+      local pos = #choices
+      local done = false
+      while pos >= 1 do
+        idx[pos] = idx[pos] + 1
+        if idx[pos] <= #choices[pos] then break end
+        idx[pos] = 1
+        if pos == 1 then done = true; break end
+        pos = pos - 1
+      end
+      if done then break end
+    end
+
+    local choice_sets = {}
+    for i = 1, #choices do
+      local set = {}
+      for _, t in ipairs(choices[i]) do set[t] = true end
+      choice_sets[i] = set
+    end
+    for _, id in ipairs(exact) do
+      local leaves = store:leaves(id)
+      if #leaves == #choices then
+        local same_order = true
+        for j = 1, #choices do
+          if not choice_sets[j][store:canon_token(leaves[j])] then
+            same_order = false; break
+          end
+        end
+        if same_order then ordered[id] = true end
+      end
+    end
+    return exact, ordered
+  end
+
+  local function lookup_exact_structure(store, normalized, disabled_blocks)
+    local tokens = {}
+    for _, n in ipairs(normalized) do
+      local t = store:resolve_term(n)
+      if t == nil then return {} end
+      tokens[#tokens + 1] = t
+    end
+    if #tokens == 0 then return {} end
+    return filter_blocks(store, store:lookup_leaf_structure(tokens), disabled_blocks)
+  end
+
+  -- I 模式拼音→部件双重表示排序 (LEAVES / ATOMS 取高分) ---------------------
+
+  local function expand_pinyin_rank_tokens(store, term, codec, limit)
+    local out, seen = {}, {}
+    local function push(t)
+      t = store:canon_token(t)
+      if not seen[t] and #out < limit then
+        seen[t] = true
+        out[#out + 1] = t
+      end
+    end
+    if not is_ascii_alpha_only(term) then return out end
+    local lower = ascii_lower(term)
+    local tokens = store.py_map[lower]
+    if tokens then
+      for _, t in ipairs(tokens) do push(t) end
+      return out
+    end
+    for _, py in ipairs(codec:decode_prefix(lower)) do
+      local ts = store.py_map[py]
+      if ts then
+        for _, t in ipairs(ts) do push(t) end
+      end
+    end
+    return out
+  end
+
+  local function build_pinyin_alternatives(store, normalized, codec)
+    local out = {}
+    for _, term in ipairs(normalized) do
+      local tokens = expand_pinyin_rank_tokens(store, term, codec, MAX_TOKENS_PER_TERM)
+      if #tokens == 0 then return nil end
+      local alts = {}
+      for _, t in ipairs(tokens) do
+        local token = store:canon_token(t)
+        local cp = store:token_cp_of(token)
+        local id = cp ~= 0 and store:id_of_cp(cp) or INVALID_ID
+        local atoms = {}
+        if id ~= INVALID_ID then
+          for _, a in ipairs(store:atomics(id)) do
+            atoms[#atoms + 1] = store:canon_token(a)
+          end
+        end
+        if #atoms == 0 then atoms[1] = token end
+        local atom_counts = {}
+        for _, a in ipairs(atoms) do
+          atom_counts[a] = (atom_counts[a] or 0) + 1
+        end
+        alts[#alts + 1] = { token = token, atoms = atoms, atom_counts = atom_counts }
+      end
+      out[#out + 1] = alts
+    end
+    return out
+  end
+
+  local function candidate_rep_tokens(store, id, top)
+    local src = top and store:leaves(id) or store:atomics(id)
+    local out = {}
+    for _, t in ipairs(src) do out[#out + 1] = store:canon_token(t) end
+    if #out == 0 then
+      local ct = store:hot(id).char_token
+      if ct ~= NO_TOKEN then out[1] = store:canon_token(ct) end
+    end
+    return out
+  end
+
+  local function score_pinyin_candidate(store, id, alternatives, top)
+    local rep = candidate_rep_tokens(store, id, top)
+    local counts, available = {}, {}
+    for _, t in ipairs(rep) do
+      counts[t] = (counts[t] or 0) + 1
+      available[t] = (available[t] or 0) + 1
+    end
+
+    local required, chosen = {}, {}
+    for _, alts in ipairs(alternatives) do
+      local chosen_alt
+      local fallback_alt, fallback_overlap = nil, -1
+      for _, alt in ipairs(alts) do
+        local overlap, fit = 0, true
+        if top then
+          local have = available[alt.token] or 0
+          overlap = have > 0 and 1 or 0
+          fit = have > 0
+        else
+          for t, need in pairs(alt.atom_counts) do
+            local have = available[t] or 0
+            overlap = overlap + math.min(need, have)
+            if have < need then fit = false end
+          end
+        end
+        if fit then chosen_alt = alt; break end
+        if overlap > fallback_overlap then
+          fallback_alt, fallback_overlap = alt, overlap
+        end
+      end
+      chosen_alt = chosen_alt or fallback_alt
+      if not chosen_alt then return nil end
+
+      if top then
+        local t = chosen_alt.token
+        required[t] = (required[t] or 0) + 1
+        chosen[#chosen + 1] = t
+        if (available[t] or 0) > 0 then available[t] = available[t] - 1 end
+      else
+        for _, t in ipairs(chosen_alt.atoms) do
+          required[t] = (required[t] or 0) + 1
+          chosen[#chosen + 1] = t
+          if (available[t] or 0) > 0 then available[t] = available[t] - 1 end
+        end
+      end
+    end
+
+    local missing, extra = 0, 0
+    for t, need in pairs(required) do
+      local have = counts[t] or 0
+      if have < need then missing = missing + need - have end
+    end
+    for t, have in pairs(counts) do
+      local need = required[t] or 0
+      if have > need then extra = extra + have - need end
+    end
+
+    local bonus = 0
+    if #chosen == #rep then
+      local same_order = true
+      for i = 1, #rep do
+        if chosen[i] ~= rep[i] then same_order = false; break end
+      end
+      if same_order then
+        bonus = top and 20000000 or 15000000
+      elseif top then
+        local reverse_order = true
+        local n = #rep
+        for i = 1, n do
+          if chosen[i] ~= rep[n - i + 1] then reverse_order = false; break end
+        end
+        if reverse_order then bonus = 10000000 end
+      end
+    end
+
+    return finalize_candidate_score(store, id, missing, extra, bonus)
+  end
+
+  local function rank_hybrid_pinyin(store, cands, normalized, raw, codec,
+                                    exact_ids, ordered_exact_ids, score_limit)
+    if #cands <= 1 or #normalized == 0 then return cands end
+    local alternatives = build_pinyin_alternatives(store, normalized, codec)
+    if not alternatives then
+      return rank_hybrid(store, cands, normalized, raw, exact_ids,
+                         ordered_exact_ids, score_limit)
+    end
+    return rank_with_scorer(store, cands, raw, normalized, exact_ids,
+                            ordered_exact_ids, score_limit, function(id)
+      local top_score = score_pinyin_candidate(store, id, alternatives, true)
+      local atom_score = score_pinyin_candidate(store, id, alternatives, false)
+      local sc
+      if top_score == nil then sc = atom_score
+      elseif atom_score == nil then sc = top_score
+      else sc = math.max(top_score, atom_score) end
+      return sc or -math.huge
+    end)
+  end
+
+  local function collect_component_front(store, normalized, disabled_blocks)
+    local out = {}
+    if #normalized ~= 1 or not is_ascii_alpha_only(normalized[1]) then
+      return out
+    end
+    local tokens = store.py_map[ascii_lower(normalized[1])]
+    if not tokens then return out end
+    local seen = {}
+    for _, t in ipairs(tokens) do
+      local cp = store:token_cp_of(t)
+      local id = cp ~= 0 and store:id_of_cp(cp) or INVALID_ID
+      if id ~= INVALID_ID and not seen[id] then
+        seen[id] = true
+        if not (disabled_blocks and disabled_blocks[store:hot_block(id)]) then
+          out[#out + 1] = id
+          if #out >= MAX_COMPONENT_FRONT then break end
+        end
+      end
+    end
+    return out
+  end
+
+  -- 使用最小堆在 O(N log K) 内提取最高词频的 K 个候选，避免对超大候选全排序。
+  local function top_k_by_freq(store, cands, k)
+    local n = #cands
+    if n <= k then return cands end
+    local hb = store:ensure_hot_blob()
+    local sunpack = string.unpack
+    local num_chars = store.num_chars
+    local hid, hf = {}, {}
+    for i = 1, k do
+      local id = cands[i]
+      hid[i] = id
+      hf[i] = id < num_chars and (sunpack("<I4", hb, id * 16 + 1)) or 0
+    end
+    local function sift_down(idx)
+      local id, f = hid[idx], hf[idx]
+      while true do
+        local c = idx * 2
+        if c > k then break end
+        if c < k then
+          local fc, fr = hf[c], hf[c + 1]
+          if fr < fc or (fr == fc and hid[c + 1] > hid[c]) then c = c + 1 end
+        end
+        local fc, cid = hf[c], hid[c]
+        if f < fc or (f == fc and id > cid) then break end
+        hid[idx], hf[idx] = cid, fc
+        idx = c
+      end
+      hid[idx], hf[idx] = id, f
+    end
+    for i = k // 2, 1, -1 do sift_down(i) end
+    for i = k + 1, n do
+      local id = cands[i]
+      local f = id < num_chars and (sunpack("<I4", hb, id * 16 + 1)) or 0
+      local rf = hf[1]
+      if f > rf or (f == rf and id < hid[1]) then
+        hid[1], hf[1] = id, f
+        sift_down(1)
+      end
+    end
+    local idx = {}
+    for i = 1, k do idx[i] = i end
+    table.sort(idx, function(a, b)
+      local fa, fb = hf[a], hf[b]
+      if fa ~= fb then return fa > fb end
+      return hid[a] < hid[b]
+    end)
+    local out = {}
+    for i = 1, k do out[i] = hid[idx[i]] end
+    return out
+  end
+
+  local function merge_exact_first(exact, broad)
+    local exact_set, seen, merged = {}, {}, {}
+    for _, id in ipairs(exact) do
+      if not exact_set[id] then
+        exact_set[id] = true
+        seen[id] = true
+        merged[#merged + 1] = id
+      end
+    end
+    for _, id in ipairs(broad) do
+      if not seen[id] then
+        seen[id] = true
+        merged[#merged + 1] = id
+      end
+    end
+    return merged, exact_set
+  end
+
+  local function search_by_leaves(store, leaves, codec, max_results,
+                                  disabled_blocks, exclude_entries,
+                                  allow_prefix, pinyin_terms)
+    local normalized = {}
+    for _, raw in ipairs(leaves) do
+      local n = M.normalize_component(store, raw, codec)
+      if n ~= "" then normalized[#normalized + 1] = n end
+    end
+    if #normalized == 0 then return {} end
+
+    local order, counts = {}, {}
+    for _, n in ipairs(normalized) do
+      local found = false
+      for i = 1, #order do
+        if order[i] == n then
+          counts[i] = counts[i] + 1
+          found = true
+          break
+        end
+      end
+      if not found then
+        order[#order + 1] = n
+        counts[#counts + 1] = 1
+      end
+    end
+
+    local cands
+    if #order == 1 then
+      local entries = keys_for_term(store, order[1], counts[1], codec, allow_prefix)
+      if #entries == 1 then
+        cands = store:head_ids(entries[1])
+      else
+        cands = {}
+        local seen = {}
+        for _, e in ipairs(entries) do
+          for _, id in ipairs(store:head_ids(e)) do
+            if not seen[id] then seen[id] = true; cands[#cands + 1] = id end
+          end
+        end
+      end
+    else
+      cands = intersect_postings(store, order, counts, codec, allow_prefix)
+    end
+
+    cands = filter_blocks(store, cands, disabled_blocks)
+    cands = remove_excluded(store, exclude_entries, cands)
+    local keep_k = max_results > 500 and max_results or 500
+    if #order >= 2 and #cands > keep_k then
+      cands = top_k_by_freq(store, cands, keep_k)
+    end
+
+    local exact, ordered_exact
+    if pinyin_terms then
+      exact, ordered_exact = collect_exact_structures(store, normalized, true)
+      exact = filter_blocks(store, exact, disabled_blocks)
+    else
+      exact = lookup_exact_structure(store, normalized, disabled_blocks)
+    end
+    exact = remove_excluded(store, exclude_entries, exact)
+    local exact_set
+    cands, exact_set = merge_exact_first(exact, cands)
+    if ordered_exact then
+      for id in pairs(ordered_exact) do
+        if not exact_set[id] then ordered_exact[id] = nil end
+      end
+    end
+    local exact_count = 0
+    for _ in pairs(exact_set) do exact_count = exact_count + 1 end
+    local score_limit = exact_count > 0 and math.min(#cands, 500 + exact_count) or 500
+    local ordered_arg = (ordered_exact and next(ordered_exact) ~= nil) and ordered_exact or nil
+
+    if pinyin_terms then
+      cands = rank_hybrid_pinyin(store, cands, normalized, leaves, codec,
+                                 exact_count > 0 and exact_set or nil,
+                                 ordered_arg, score_limit)
+    else
+      cands = rank_hybrid(store, cands, normalized, leaves,
+                          exact_count > 0 and exact_set or nil, ordered_arg,
+                          score_limit)
+    end
+
+    if pinyin_terms then
+      local front = collect_component_front(store, normalized, disabled_blocks)
+      if #front > 0 then
+        front = remove_excluded(store, exclude_entries, front)
+        local seen_front, with_front = {}, {}
+        for _, id in ipairs(front) do
+          if not seen_front[id] then
+            seen_front[id] = true
+            with_front[#with_front + 1] = id
+          end
+        end
+        for _, id in ipairs(cands) do
+          if not seen_front[id] then
+            seen_front[id] = true
+            with_front[#with_front + 1] = id
+          end
+        end
+        cands = with_front
+      end
+    end
+
+    if #cands > max_results then
+      local r = {}
+      for i = 1, max_results do r[i] = cands[i] end
+      cands = r
+    end
+    return cands
+  end
+
+  -- -------------------------------------------------------------------------
+  -- 公开检字与候选部件 API
+  -- -------------------------------------------------------------------------
+
+  --- I 模式（部首拼音检字）：仅接受 ASCII 编码串，返回匹配汉字 ID 列表。
+  function M.search_components(store, query, max_results, codec, disabled_blocks)
+    if query == "" then return {} end
+    local lower = ascii_lower(query)
+    for i = 1, #lower do
+      if lower:byte(i) >= 0x80 then return {} end
+    end
+    local suffix = ":" .. codec.id .. ":" .. max_results
+                   .. disabled_cache_key(disabled_blocks)
+    local cache_key = "S\1" .. lower .. suffix
+    local hit = cache_get(hybrid_cache, cache_key)
+    if hit then return hit end
+    local leaves = codec:segment(lower)
+    if #leaves == 0 then
+      cache_put(hybrid_cache, cache_key, {}, 256)
+      return {}
+    end
+    local leaves_key = "SL\1" .. table.concat(leaves, "\1") .. suffix
+    local lhit = cache_get(hybrid_cache, leaves_key)
+    if lhit then
+      cache_put(hybrid_cache, cache_key, lhit, 256)
+      return lhit
+    end
+    local results = search_by_leaves(store, leaves, codec, max_results,
+                                     disabled_blocks, nil, true, true)
+    cache_put(hybrid_cache, leaves_key, results, 256)
+    cache_put(hybrid_cache, cache_key, results, 256)
+    return results
+  end
+
+  --- O 模式（汉字部件检字）：求值 RPN 状态层并检索复合汉字 ID 列表。
+  function M.search_hybrid(store, components, codec, max_results, disabled_blocks)
+    if #components == 0 then return {} end
+    local cache_key = table.concat(components, "\1") .. ":" .. codec.id .. ":"
+                      .. max_results .. disabled_cache_key(disabled_blocks)
+    local hit = cache_get(hybrid_cache, cache_key)
+    if hit then return hit end
+    local current, excludes, pure_sub, has_sub =
+        M.evaluate_rpn_layers(store, components, codec)
+    if not current then
+      local empty = {}
+      cache_put(hybrid_cache, cache_key, empty, 256)
+      return empty
+    end
+
+    local exclude_entries = build_exclude_entries(store, excludes, codec)
+
+    if pure_sub and has_sub and #current > 0 then
+      local results = pure_subtraction_results(store, current)
+      results = remove_excluded(store, exclude_entries, results)
+      local expanded = search_by_leaves(store, current, codec, max_results,
+                                        disabled_blocks, exclude_entries)
+      local seen, merged = {}, {}
+      for _, id in ipairs(results) do
+        if #merged >= max_results then break end
+        if not seen[id] then seen[id] = true; merged[#merged + 1] = id end
+      end
+      for _, id in ipairs(expanded) do
+        if #merged >= max_results then break end
+        if not seen[id] then seen[id] = true; merged[#merged + 1] = id end
+      end
+      cache_put(hybrid_cache, cache_key, merged, 256)
+      return merged
+    end
+    if #current == 0 then
+      local empty = {}
+      cache_put(hybrid_cache, cache_key, empty, 256)
+      return empty
+    end
+    local results = search_by_leaves(store, current, codec, max_results,
+                                     disabled_blocks, exclude_entries)
+    cache_put(hybrid_cache, cache_key, results, 256)
+    return results
+  end
+
+  --- 根据标准拼音精确获取按字频排序的单字部件候选。
+  function M.get_pinyin_candidates(store, pinyin, limit)
+    if store.has_py_char then
+      local list = store:py_chars_top(pinyin, limit)
+      if not list then return {} end
+      local ids = {}
+      local n = #list
+      if limit and limit > 0 and n > limit then n = limit end
+      for i = 1, n do ids[i] = list[i] end
+      return ids
+    end
+
+    local list = store.py_map[pinyin]
+    if not list then return {} end
+    local ids, seen = {}, {}
+    for _, t in ipairs(list) do
+      local cp = store:token_cp_of(t)
+      if cp ~= 0 then
+        local id = store:id_of_cp(cp)
+        if id ~= INVALID_ID and not seen[id] then
+          seen[id] = true
+          ids[#ids + 1] = id
+        end
+      end
+    end
+    table.sort(ids, function(a, b)
+      local fa, fb = store:hot_freq(a), store:hot_freq(b)
+      if fa ~= fb then return fa > fb end
+      return a < b
+    end)
+    if limit and limit > 0 and #ids > limit then
+      local r = {}
+      for i = 1, limit do r[i] = ids[i] end
+      ids = r
+    end
+    return ids
+  end
+
+  --- 根据输入码（或前缀）展开为部件选单候选（供 O 模式委托回退与独立测试使用）。
+  function M.get_component_candidates(store, raw_code, codec, limit)
+    local code = strip_space(raw_code):gsub("['/._]", "")
+    while code ~= "" and (code:sub(1, 1) == "-" or code:sub(1, 1) == "+"
+                          or code:sub(1, 1) == "!") do
+      code = code:sub(2)
+    end
+    if code == "" then return {} end
+    code = ascii_lower(code)
+    if not is_ascii_alpha_only(code) then return {} end
+
+    local pkey = codec.id .. ":" .. code .. ":" .. tostring(limit or 0)
+    local phit = cache_get(prefix_cache, pkey)
+    if phit then return phit end
+
+    local lookups = codec:decode_exact(code)
+    local exact = #lookups > 0
+    if not exact then lookups = codec:decode_prefix(code) end
+    if #lookups == 0 then return {} end
+    local unbounded = exact and #lookups == 1
+
+    local ids, seen = {}, {}
+    local function add_id(id)
+      if id ~= INVALID_ID and not seen[id] then
+        seen[id] = true
+        ids[#ids + 1] = id
+      end
+    end
+
+    if store.has_py_char then
+      local top_n = (not unbounded and limit and limit > 0) and limit or 0
+      if #lookups == 1 then
+        local list = store:py_chars_top(lookups[1], top_n)
+        if list then
+          local n = #list
+          if top_n > 0 and n > top_n then n = top_n end
+          for i = 1, n do ids[i] = list[i] end
+        end
+        cache_put(prefix_cache, pkey, ids, 128)
+        return ids
+      end
+      for _, lookup in ipairs(lookups) do
+        local list = store:py_chars_top(lookup, top_n)
+        if list then
+          local n = #list
+          if top_n > 0 and n > top_n then n = top_n end
+          for i = 1, n do add_id(list[i]) end
+        end
+      end
+    else
+      for _, lookup in ipairs(lookups) do
+        local list = store.py_map[lookup]
+        if list then
+          for _, t in ipairs(list) do
+            local cp = store:token_cp_of(t)
+            if cp ~= 0 then add_id(store:id_of_cp(cp)) end
+          end
+        end
+      end
+    end
+
+    if #ids == 0 then
+      cache_put(prefix_cache, pkey, {}, 128)
+      return {}
+    end
+    if not (store.has_py_char and #lookups == 1) then
+      local freqs = {}
+      for i = 1, #ids do
+        local id = ids[i]
+        freqs[id] = store:hot_freq(id)
+      end
+      table.sort(ids, function(a, b)
+        local fa, fb = freqs[a], freqs[b]
+        if fa ~= fb then return fa > fb end
+        return a < b
+      end)
+    end
+    if not unbounded and limit and limit > 0 and #ids > limit then
+      local r = {}
+      for i = 1, limit do r[i] = ids[i] end
+      ids = r
+    end
+    cache_put(prefix_cache, pkey, ids, 128)
+    return ids
+  end
+
+  return M
+end
+
+return create_search_module

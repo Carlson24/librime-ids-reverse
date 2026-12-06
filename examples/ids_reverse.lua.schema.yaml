@@ -1,7 +1,7 @@
 # 独立部件检字方案示例（Lua 5.5 版）
 #
-# 将本文件复制到 Rime 用户目录，并把 ids_reverse.lua 放到
-# <用户数据目录>/lua/ids_reverse.lua，然后在 default.yaml 的
+# 将本文件复制到 Rime 用户目录，并把 ids_reverse.lua 与 ids_reverse/ 目录
+# 放到 <用户数据目录>/lua/ 下，然后在 default.yaml 的
 # schema_list 中加入 ids_reverse_lua。
 #
 # data_file 相对用户数据目录解析；也可以写成绝对路径。

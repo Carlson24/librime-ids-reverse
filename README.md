@@ -2,7 +2,7 @@
 
 librime 插件：**部件检字（IDS 模糊搜字）翻译器**，C++ 原生实现。
 
-另提供一份单文件 **Lua 5.5** 实现 `ids_reverse.lua`，功能与 C++ 版对等，
+另提供一份模块化 **Lua** 实现（入口 `ids_reverse.lua` + `ids_reverse/` 子模块，兼容 Lua 5.4 / 5.5），功能与 C++ 版对等，
 直接复用同一份 `ids_data.bin` 和 `ids_reverse` 配置。两者二选一挂载。
 
 - **I 模式（部首拼音检字）**：`I` + 纯编码，例如 `Ikouhao`，按部首读音检索；
@@ -75,40 +75,50 @@ POST → COLD → VAR → ID2CP`。Section 5（ALTS）和 8（COMPSET）保留�
 
 ---
 
-## Lua 5.5 版本
+## Lua 版本
 
-单文件实现位于插件根目录：
+模块化实现位于插件根目录（按职责拆分为入口文件与 `ids_reverse/` 下 7 个子模块，兼容 Lua 5.4 / 5.5）：
 
 ```text
-plugins/ids-reverse/ids_reverse.lua
+plugins/ids-reverse/ids_reverse.lua          # 入口与子模块装配、_internal 导出
+plugins/ids-reverse/ids_reverse/
+├── text.lua        # UTF-8 编解码、CANON_MAP 归一化、IDS/comment 格式化
+├── store.lua       # IDS4 v4 分页二进制读取与 ids_custom.txt 自定义规则
+├── regex.lua       # 极简 Boost.Regex 子集与拼写代数快路径编译
+├── codec.lua       # 拼写代数编解码器 (Codec) 与音节 DP 切分
+├── search.lua      # 部件分解、倒排求交、RPN 代数与排序
+├── config.lua      # Schema 配置读取与 O 模式状态管理
+└── components.lua  # Rime processor / segmentor / translator / filter
 ```
 
 ### 依赖
 
-- `librime` 需要启用 `librime-lua` 插件（Lua 5.5 运行时）。
+- `librime` 需要启用 `librime-lua` 插件（Lua 5.4 或 5.5 运行时）。
 - 不需要编译 `librime-ids-reverse.so`。
 - 继续使用现有的 `ids_data.bin`，无需生成新数据。
 
 ### 部署
 
 Rime 的 Lua `require` 只搜索用户数据目录或共享数据目录下的 `lua/`。
-源码虽然放在插件根目录，运行时仍需复制到：
+运行时需要将入口脚本连同 `ids_reverse/` 目录一起复制到：
 
 ```text
 <用户数据目录>/lua/ids_reverse.lua
+<用户数据目录>/lua/ids_reverse/
 ```
 
 或：
 
 ```text
 <共享数据目录>/lua/ids_reverse.lua
+<共享数据目录>/lua/ids_reverse/
 ```
 
-CMake 安装规则会把该文件放到共享数据目录的 `lua/` 下。
+CMake 安装规则会把上述文件和目录放到共享数据目录的 `lua/` 下。
 
 ### 组件引用
 
-单文件返回 `processor` / `segmentor` / `translator` / `filter` 四个子表：
+入口 `ids_reverse.lua` 返回 `processor` / `segmentor` / `translator` / `filter` 四个子表：
 
 ```yaml
 engine:
