@@ -10,7 +10,7 @@ accepts component characters and postfix algebra.
 There are two interchangeable implementations of the same behavior:
 
 - **C++** in `src/` — the native plugin `librime-ids-reverse`.
-- **Lua 5.5** in `ids_reverse.lua` — four `lua_*` components, no compilation.
+- **Lua (5.4 / 5.5)** in `ids_reverse.lua` + `ids_reverse/` — modular `lua_*` components, no compilation.
 
 Keep them behaviorally equivalent. The README and all user-facing text are in
 Chinese; preserve that.
@@ -31,7 +31,14 @@ Chinese; preserve that.
 | `src/ids_reverse_input.{h,cc}` | `InputCodec`: apply `ids_reverse/algebra` to the toneless pinyin syllabary, segment input codes, exact/prefix lookup. |
 | `src/ids_reverse_translator.{h,cc}` | Translator, I-mode code search, O-mode candidate construction. |
 | `src/ids_reverse_search.{h,cc}` | I-mode `SearchComponents`, O-mode `SearchHybrid` (RPN add/subtract/exclude algebra). |
-| `ids_reverse.lua` | Whole Lua implementation; exports `processor`/`segmentor`/`translator`/`filter` and `_internal` for tests. |
+| `ids_reverse.lua` | Thin Lua entrypoint & submodule loader; exports `processor`/`segmentor`/`translator`/`filter` and `_internal` for tests. |
+| `ids_reverse/text.lua` | UTF-8 codec, `CANON_MAP` normalization, block/IDS labels, `build_comment`, `ids_of_text`. |
+| `ids_reverse/store.lua` | IDS4 v4 paged reader, section caches, postings/variants lookup, `ids_custom.txt` rules. |
+| `ids_reverse/regex.lua` | Minimal Boost.Regex subset & spelling-algebra rule compiler with fast paths. |
+| `ids_reverse/codec.lua` | `Codec` projection, prefix lookup, and DP syllable segmentation cache. |
+| `ids_reverse/search.lua` | Component decomposition, postings intersection, RPN algebra, I/O-mode ranking. |
+| `ids_reverse/config.lua` | Schema config parsing, mode flags, and O-mode context state helpers. |
+| `ids_reverse/components.lua` | Rime `processor`, `segmentor`, `translator`, and `filter` implementations. |
 | `data/` | Python/Lua generator, raw input tables, generated derived tables, ignored outputs. |
 | `data/pinyin_readings.txt` | pypinyin 0.55.0 derived tone/normal readings used by the C++ builder. |
 | `data/nfkd_compat.txt` | 1:1 NFKD compatibility mappings used by the C++ builder. |
@@ -90,10 +97,17 @@ directories, so install or copy the file to one of:
 
 ```text
 <user-data-dir>/lua/ids_reverse.lua
-<shared-data-dir>/lua/ids_reverse.lua
+<user-data-dir>/lua/ids_reverse/
 ```
 
-`CMakeLists.txt` installs it to `${CMAKE_INSTALL_FULL_DATADIR}/${RIME_DATA_DIR}/lua`
+or:
+
+```text
+<shared-data-dir>/lua/ids_reverse.lua
+<shared-data-dir>/lua/ids_reverse/
+```
+
+`CMakeLists.txt` installs both to `${CMAKE_INSTALL_FULL_DATADIR}/${RIME_DATA_DIR}/lua`
 when `RIME_DATA_DIR` is defined. Use the component forms shown in
 `examples/ids_reverse.lua.schema.yaml`; `@ids_reverse` makes the Lua components
 read the same `ids_reverse` config node as the C++ components.
@@ -315,7 +329,7 @@ Variants use the properties `ids_reverse_variants` (base character) and
   collisions.
 
 Section ids 1–20 are declared in `ids_store.h` (`kSec*`), mirrored by `SEC_*`
-in `ids_reverse.lua`, and written by `data/generate_data_v4.py`. Section 5
+in `ids_reverse/store.lua`, and written by `data/generate_data_v4.py`. Section 5
 (ALTS) and 8 (COMPSET) are reserved and absent from v4 files. Any storage
 change must update all three and regenerate the binary.
 
@@ -345,11 +359,11 @@ one changed. Applies to:
 
 - The section enum values are part of the on-disk format.
 - Canonical component tables are duplicated in `src/ids_store.cc` (`CanonMap`),
-  `data/generate_data_v4.py` (`EQUIV_GROUPS`), and `ids_reverse.lua`
+  `data/generate_data_v4.py` (`EQUIV_GROUPS`), and `ids_reverse/text.lua`
   (`CANON_MAP`). Update them together.
 - Block names/aliases appear in `src/ids_store.cc` (`BlockAliasMap`),
   `src/ids_text.cc` and `src/ids_reverse_translator.cc` (`kBlockNames`),
-  `ids_reverse.lua` (`BLOCK_NAMES`, `BLOCK_ALIAS_MAP`), and
+  `ids_reverse/text.lua` (`BLOCK_NAMES`, `BLOCK_ALIAS_MAP`), and
   `data/dump_ids_v4.py`.
 - Property and tag strings are duplicated as `k*` constants in C++ and locals in
   Lua; keep them identical.

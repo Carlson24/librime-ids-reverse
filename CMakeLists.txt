@@ -38,12 +38,14 @@ if(IDS_REVERSE_BUILD_DATA_TOOL)
   target_link_libraries(ids_reverse_data_gen PRIVATE ${rime_library})
 endif()
 
-# Lua 5.5 版本随插件发布。安装到 Rime 的共享数据目录下，供
-# lua_processor@*ids_reverse*processor 等组件通过 require 加载。
+# Lua 版本随插件发布（入口 ids_reverse.lua + 子模块目录 ids_reverse/）。
+# 安装到 Rime 的共享数据目录下，供 lua_*@*ids_reverse*... 加载。
 if(DEFINED RIME_DATA_DIR)
   set(ids_reverse_install_data_dir
     "${CMAKE_INSTALL_FULL_DATADIR}/${RIME_DATA_DIR}/ids_reverse")
   install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/ids_reverse.lua
+    DESTINATION ${CMAKE_INSTALL_FULL_DATADIR}/${RIME_DATA_DIR}/lua)
+  install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/ids_reverse
     DESTINATION ${CMAKE_INSTALL_FULL_DATADIR}/${RIME_DATA_DIR}/lua)
   # 原始 IDS 数据由用户手动提供；这里只安装体积较小的派生表。
   install(FILES

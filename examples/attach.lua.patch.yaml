@@ -1,7 +1,7 @@
 # 把 Lua 5.5 版挂接到现有 Rime 方案的参考 patch
 #
 # 用法：
-#   1. 把 ids_reverse.lua 放到 <用户数据目录>/lua/ids_reverse.lua；
+#   1. 把 ids_reverse.lua 和 ids_reverse/ 目录放到 <用户数据目录>/lua/ 下；
 #   2. 把本文件内容合并到 <方案名>.custom.yaml 的 patch: 节点下；
 #   3. 把 ids_data.bin 放到用户数据目录的 build/ 下；
 #   4. 重新部署。
