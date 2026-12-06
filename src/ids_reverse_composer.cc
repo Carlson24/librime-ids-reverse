@@ -14,7 +14,6 @@
 #include <rime/key_event.h>
 #include <rime/key_table.h>
 #include <rime/menu.h>
-#include <rime/schema.h>
 #include <rime/segmentation.h>
 
 #include "ids_reverse_config.h"
@@ -157,6 +156,13 @@ IdsReverseProcessor::IdsReverseProcessor(const rime::Ticket& ticket)
                    << config_.variant_replace_key << "'";
     }
   }
+  if (!config_.ids_commit_key.empty()) {
+    has_ids_commit_key_ = ids_commit_key_.Parse(config_.ids_commit_key);
+    if (!has_ids_commit_key_) {
+      LOG(WARNING) << "ids_reverse: invalid ids_commit_key: '"
+                   << config_.ids_commit_key << "'";
+    }
+  }
   Context* ctx = engine_ ? engine_->context() : nullptr;
   if (ctx) {
     select_before_ = ctx->select_notifier().connect(
@@ -245,52 +251,17 @@ void IdsReverseProcessor::OnUpdate(Context* ctx) {
 
 bool IdsReverseProcessor::HandleIdsHotkey(const rime::KeyEvent& key_event,
                                           Context* ctx) {
-  if (!ctx || ctx->composition().empty())
+  if (!has_ids_commit_key_ || !ctx || ctx->composition().empty())
     return false;
   if (!IsReverseActive(ctx, config_.hybrid.prefix))
     return false;
-  const int code = key_event.keycode();
-  const bool ctrl = key_event.ctrl();
-  const bool alt = key_event.alt();
-  const bool shift = key_event.shift();
-  const bool is_return = (code == XK_Return || code == XK_KP_Enter);
-
-  int digit = 0;
-  if (code >= XK_1 && code <= XK_6)
-    digit = code - XK_0;
-
-  bool action = false;
-  int ids_digit = 0;
-  if (ctrl && !shift && !alt && is_return)
-    action = true;
-  else if (alt && !shift && !ctrl && is_return)
-    action = true;
-  else if (alt && !ctrl && (code == XK_i || code == XK_I))
-    action = true;
-  else if (ctrl && shift && (code == XK_i || code == XK_I))
-    action = true;
-  else if (ctrl && !shift && !alt && digit) {
-    action = true;
-    ids_digit = digit;
-  } else if (alt && !shift && !ctrl && digit) {
-    action = true;
-    ids_digit = digit;
-  }
-  if (!action)
+  if (!MatchesKeyEvent(key_event, ids_commit_key_))
     return false;
 
   Segment& seg = ctx->composition().back();
   if (!seg.menu)
     return false;
-  size_t index = seg.selected_index;
-  if (ids_digit) {
-    int page_size = engine_->schema() ? engine_->schema()->page_size() : 5;
-    if (page_size <= 0)
-      page_size = 5;
-    size_t page_start =
-        (seg.selected_index / static_cast<size_t>(page_size)) * page_size;
-    index = page_start + static_cast<size_t>(ids_digit) - 1;
-  }
+  const size_t index = seg.selected_index;
   seg.menu->Prepare(index + 1);
   an<Candidate> cand = seg.GetCandidateAt(index);
   if (!cand || cand->text().empty())
@@ -306,42 +277,29 @@ bool IdsReverseProcessor::HandleIdsHotkey(const rime::KeyEvent& key_event,
   return true;
 }
 
-bool IdsReverseProcessor::HandleSelectionKey(int digit, Context* ctx) {
-  if (!ctx || ctx->composition().empty())
-    return false;
-  Segment& seg = ctx->composition().back();
-  if (!seg.menu)
-    return false;
-  int page_size = engine_->schema() ? engine_->schema()->page_size() : 5;
-  if (page_size <= 0)
-    page_size = 5;
-  size_t page_start =
-      (seg.selected_index / static_cast<size_t>(page_size)) * page_size;
-  size_t target = page_start + static_cast<size_t>(digit) - 1;
-  size_t count = seg.menu->Prepare(target + 1);
-  if (target >= count)
-    return true;
-  ctx->Select(target);
-  return true;
-}
-
-bool IdsReverseProcessor::MatchesVariantReplaceKey(
-    const rime::KeyEvent& key_event) const {
-  if (!has_variant_replace_key_)
+bool IdsReverseProcessor::MatchesKeyEvent(const rime::KeyEvent& key_event,
+                                          const rime::KeyEvent& target) const {
+  if (!target.keycode())
     return false;
   const int modifier = key_event.modifier() & ~kLockMask;
-  const int target_modifier = variant_replace_key_.modifier() & ~kLockMask;
+  const int target_modifier = target.modifier() & ~kLockMask;
   if (modifier != target_modifier)
     return false;
   int keycode = key_event.keycode();
-  int target_keycode = variant_replace_key_.keycode();
+  int target_keycode = target.keycode();
   if (keycode == target_keycode)
     return true;
-  // 容忍前端以大小写不同的 keysym 报告 Shift+V / Shift+v。
+  // 容忍前端以大小写不同的 keysym 报告组合键。
   auto lower = [](int c) {
     return (c >= 'A' && c <= 'Z') ? c + ('a' - 'A') : c;
   };
   return lower(keycode) == lower(target_keycode);
+}
+
+bool IdsReverseProcessor::MatchesVariantReplaceKey(
+    const rime::KeyEvent& key_event) const {
+  return has_variant_replace_key_ &&
+         MatchesKeyEvent(key_event, variant_replace_key_);
 }
 
 bool IdsReverseProcessor::TryReplaceVariant(Context* ctx) {
@@ -530,21 +488,6 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
     return rime::kAccepted;
   }
 
-  if (!ctrl && !alt && code >= XK_1 && code <= XK_6 &&
-      !(shift && code == XK_1)) {
-    if (ctx->HasMenu()) {
-      HandleSelectionKey(code - XK_0, ctx);
-      return rime::kAccepted;
-    }
-    return rime::kNoop;
-  }
-  if (!ctrl && !alt && (code == XK_semicolon || repr == "semicolon")) {
-    if (ctx->HasMenu()) {
-      HandleSelectionKey(2, ctx);
-      return rime::kAccepted;
-    }
-    return rime::kNoop;
-  }
   if (code == XK_space || repr == "space") {
     if (!key_event.shift() && ctx->HasMenu() && ctx->GetSelectedCandidate()) {
       ctx->ConfirmCurrentSelection();

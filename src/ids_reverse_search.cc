@@ -1110,8 +1110,8 @@ void CollectExactStructures(IdsStore& store,
   combo.reserve(choices.size());
   bool exhausted = false;
 
-  for (size_t emitted = 0;
-       emitted < kMaxExactCombinations && !exhausted; ++emitted) {
+  for (size_t emitted = 0; emitted < kMaxExactCombinations && !exhausted;
+       ++emitted) {
     combo.clear();
     for (size_t i = 0; i < choices.size(); ++i)
       combo.push_back(choices[i][idx[i]]);
@@ -1179,9 +1179,9 @@ struct PinyinAlt {
 using PinyinTermAlts = std::vector<std::vector<PinyinAlt>>;
 
 std::vector<uint16_t> ExpandPinyinRankTokens(IdsStore& store,
-                                            const std::string& term,
-                                            const InputCodec& codec,
-                                            size_t limit) {
+                                             const std::string& term,
+                                             const InputCodec& codec,
+                                             size_t limit) {
   std::vector<uint16_t> out;
   hash_set<uint16_t> seen;
   auto push = [&](uint16_t t) {
@@ -1421,7 +1421,8 @@ std::vector<uint32_t> RankHybridPinyin(
   std::vector<Scored> scored;
   scored.reserve(limit);
   for (size_t i = 0; i < limit; ++i) {
-    int64_t top_score = ScorePinyinCandidate(store, cands[i], alternatives, true);
+    int64_t top_score =
+        ScorePinyinCandidate(store, cands[i], alternatives, true);
     int64_t atom_score =
         ScorePinyinCandidate(store, cands[i], alternatives, false);
     int64_t sc = std::max(top_score, atom_score);
@@ -1623,16 +1624,15 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
   if (!exact_set.empty())
     score_limit = std::min<size_t>(cands.size(), 500 + exact_set.size());
   if (pinyin_terms) {
-    cands = RankHybridPinyin(
-        store, std::move(cands), normalized, leaves, codec,
-        exact_set.empty() ? nullptr : &exact_set,
-        ordered_exact.empty() ? nullptr : &ordered_exact, score_limit);
+    cands = RankHybridPinyin(store, std::move(cands), normalized, leaves, codec,
+                             exact_set.empty() ? nullptr : &exact_set,
+                             ordered_exact.empty() ? nullptr : &ordered_exact,
+                             score_limit);
   } else {
-    cands =
-        RankHybrid(store, std::move(cands), normalized, leaves,
-                   exact_set.empty() ? nullptr : &exact_set,
-                   ordered_exact.empty() ? nullptr : &ordered_exact,
-                   score_limit);
+    cands = RankHybrid(store, std::move(cands), normalized, leaves,
+                       exact_set.empty() ? nullptr : &exact_set,
+                       ordered_exact.empty() ? nullptr : &ordered_exact,
+                       score_limit);
   }
 
   // I 模式单音节完整读音：该读音的部件本身排在最前。

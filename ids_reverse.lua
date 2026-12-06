@@ -4170,6 +4170,7 @@ local function default_config()
     ids_format = "unicode",
     variant_trigger = "/",
     variant_replace_key = "Shift+V",
+    ids_commit_key = "Control+Shift+I",
     max_results = 60,
     show_pinyin = true,
     show_ids = true,
@@ -4238,6 +4239,8 @@ local function load_config(env)
   cfg.ids_format = get_s("ids_format", cfg.ids_format)
   cfg.variant_trigger = get_s("variant_trigger", cfg.variant_trigger)
   cfg.variant_replace_key = get_s("variant_replace_key", cfg.variant_replace_key)
+  local ids_commit_key = conf:get_string(ns .. "/ids_commit_key")
+  if ids_commit_key ~= nil then cfg.ids_commit_key = ids_commit_key end
 
   local max_results = conf:get_int(ns .. "/max_results")
   if max_results and max_results > 0 then cfg.max_results = max_results end
@@ -4466,51 +4469,29 @@ end
 -- Processor
 -- ---------------------------------------------------------------------------
 
-local function handle_selection_key(digit, ctx, env)
-  if ctx.composition:empty() then return false end
-  local seg = ctx.composition:back()
-  if not seg.menu then return false end
-  local page_size = env.engine.schema and env.engine.schema.page_size or 5
-  if not page_size or page_size <= 0 then page_size = 5 end
-  local page_start = (seg.selected_index // page_size) * page_size
-  local target = page_start + digit - 1
-  local count = seg.menu:prepare(target + 1)
-  if target >= count then return true end
-  ctx:select(target)
-  return true
+local function matches_key(key_event, target)
+  if not target or target.keycode == 0 then return false end
+  local modifier = key_event.modifier & ~2
+  local target_modifier = target.modifier & ~2
+  if modifier ~= target_modifier then return false end
+  local code = key_event.keycode
+  local target_code = target.keycode
+  if code == target_code then return true end
+  local function lower(c)
+    if c >= 0x41 and c <= 0x5A then return c + 0x20 end
+    return c
+  end
+  return lower(code) == lower(target_code)
 end
 
 local function handle_ids_hotkey(key_event, ctx, env)
   if ctx.composition:empty() then return false end
   if not is_reverse_active(ctx, env.config.hybrid.prefix) then return false end
-  local code = key_event.keycode
-  local ctrl, alt, shift = key_event:ctrl(), key_event:alt(), key_event:shift()
-  local is_return = code == 0xFF0D or code == 0xFF8D
-  local digit = 0
-  if code >= 0x31 and code <= 0x36 then digit = code - 0x30 end
-
-  local action = false
-  local ids_digit = 0
-  if ctrl and not shift and not alt and is_return then action = true
-  elseif alt and not shift and not ctrl and is_return then action = true
-  elseif alt and not ctrl and (code == 0x69 or code == 0x49) then action = true
-  elseif ctrl and shift and (code == 0x69 or code == 0x49) then action = true
-  elseif ctrl and not shift and not alt and digit ~= 0 then
-    action = true; ids_digit = digit
-  elseif alt and not shift and not ctrl and digit ~= 0 then
-    action = true; ids_digit = digit
-  end
-  if not action then return false end
+  if not matches_key(key_event, env.ids_commit_key) then return false end
 
   local seg = ctx.composition:back()
   if not seg.menu then return false end
   local index = seg.selected_index
-  if ids_digit ~= 0 then
-    local page_size = env.engine.schema and env.engine.schema.page_size or 5
-    if not page_size or page_size <= 0 then page_size = 5 end
-    local page_start = (seg.selected_index // page_size) * page_size
-    index = page_start + ids_digit - 1
-  end
   seg.menu:prepare(index + 1)
   local cand = seg:get_candidate_at(index)
   if not cand or cand.text == "" then return false end
@@ -4525,19 +4506,7 @@ local function handle_ids_hotkey(key_event, ctx, env)
 end
 
 local function matches_variant_replace_key(key_event, env)
-  local target = env.variant_key
-  if not target or target.keycode == 0 then return false end
-  local modifier = key_event.modifier & ~2
-  local target_modifier = target.modifier & ~2
-  if modifier ~= target_modifier then return false end
-  local code = key_event.keycode
-  local target_code = target.keycode
-  if code == target_code then return true end
-  local function lower(c)
-    if c >= 0x41 and c <= 0x5A then return c + 0x20 end
-    return c
-  end
-  return lower(code) == lower(target_code)
+  return matches_key(key_event, env.variant_key)
 end
 
 local function try_replace_variant(ctx, env)
@@ -4648,6 +4617,9 @@ local function processor_init(env)
     function(c) on_update(c, env) end)
   if _G.KeyEvent and env.config.variant_replace_key ~= "" then
     env.variant_key = _G.KeyEvent(env.config.variant_replace_key)
+  end
+  if _G.KeyEvent and env.config.ids_commit_key ~= "" then
+    env.ids_commit_key = _G.KeyEvent(env.config.ids_commit_key)
   end
 end
 
@@ -4777,21 +4749,6 @@ local function processor_func(key_event, env)
     return 1
   end
 
-  if not ctrl and not alt and code >= 0x31 and code <= 0x36
-     and not (shift and code == 0x31) then
-    if ctx:has_menu() then
-      handle_selection_key(code - 0x30, ctx, env)
-      return 1
-    end
-    return 2
-  end
-  if not ctrl and not alt and (code == 0x3B or repr == "semicolon") then
-    if ctx:has_menu() then
-      handle_selection_key(2, ctx, env)
-      return 1
-    end
-    return 2
-  end
   if code == 0x20 or repr == "space" then
     if not shift and ctx:has_menu() and ctx:get_selected_candidate() then
       ctx:confirm_current_selection()

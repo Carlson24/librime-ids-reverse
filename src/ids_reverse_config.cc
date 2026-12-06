@@ -138,6 +138,7 @@ void LoadReverseConfig(const rime::Ticket& ticket,
   conf->GetString(ns + "/ids_format", &config->ids_format);
   conf->GetString(ns + "/variant_trigger", &config->variant_trigger);
   conf->GetString(ns + "/variant_replace_key", &config->variant_replace_key);
+  conf->GetString(ns + "/ids_commit_key", &config->ids_commit_key);
   conf->GetInt(ns + "/max_results", &config->max_results);
 
   if (config->search.prefix.empty())

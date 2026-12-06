@@ -238,6 +238,7 @@ ids_reverse:
   ids_format: unicode            # unicode | bracket | plain
   variant_trigger: "/"           # O 模式异体字查询触发符，可自定义
   variant_replace_key: "Shift+V" # 用选中异体字替换 preedit 原字
+  ids_commit_key: "Control+Shift+I" # 上屏高亮候选的 IDS 结构；留空关闭
   # disabled_blocks: [扩A, 扩展B]
 
   search_prefix: "I"
@@ -333,7 +334,8 @@ ids_reverse:
   结果检索仍按 `木`、`口` 两个部件求交。
 - 退格按单个汉字回退：`O木口'` 第一次退格变为 `O木'`，再退格删除整个组件层。
 - 连续拼音连写中不支持内部 `+`/`-`/`!`；请先选择部件，再输入后缀运算符。
-- 选择部件：空格、数字 `1~5`、分号 `;`。
+- 数字和分号的候选选择交给方案自身的 `selector`；插件不再拦截。
+  T9 等把数字作为编码的方案中，数字会直接进入 speller。
 - 回车：
   - 只有 `O`：上屏 `O`；
   - 有候选：确认当前高亮候选；
@@ -363,8 +365,8 @@ ids_reverse:
 - 括号分组已移除；O 模式下 `(`、`)` 按键会被忽略。
 - 退格：编码阶段逐字符回退；多字组件逐汉字回退，删到单字后再删除整层；
   运算符按层回退，并立即按新状态刷新候选。
-- `Ctrl+Enter` / `Alt+Enter` / `Alt+I` / `Ctrl+Shift+I`：上屏当前候选的 IDS 结构。
-- `Ctrl+1~6` / `Alt+1~6`：上屏指定序号候选的 IDS 结构。
+- `ids_commit_key`（默认 `Control+Shift+I`，可在 `ids_reverse/ids_commit_key`
+  配置）：上屏当前高亮候选的 IDS 结构；留空关闭。
 - `7/8/9/0`、方向键、PageUp/PageDown、逗号、句号放行给原有按键绑定。
 - `/`（触发符，可通过 `variant_trigger` 自定义）：**异体字查询**。以菜单当前选中
   候选为基准，从 `ids_variants.txt` 编译进 `ids_data.bin` 的变体表中查询其异体字。
@@ -440,6 +442,7 @@ patch:
     ids_format: unicode
     variant_trigger: "/"
     variant_replace_key: "Shift+V"
+    ids_commit_key: "Control+Shift+I"
     search_prefix: "I"
     search_tag: ids_reverse_search
     search_tips: "〔部首拼音检字〕"
@@ -660,7 +663,7 @@ O 模式：
 - `O葵/` → 选 `𦷡` → `Shift+V` → preedit `O𦷡`
 - `O艹癸` → 选 `艹癸` → 结果 `葵` → `/` → 选 `𦷡` → `Shift+V` → preedit `O艹癸𦷡`
 - `Omu` + 回车 → 以 `mu` 作为部件继续检字
-- `Ctrl+Enter` → 上屏当前候选 IDS
+- `ids_commit_key`（默认 `Ctrl+Shift+I`）→ 上屏当前候选 IDS
 
 拼写代数：
 

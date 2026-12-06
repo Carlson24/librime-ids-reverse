@@ -31,7 +31,8 @@ class IdsReverseProcessor : public rime::Processor {
   void OnSelectAfter(rime::Context* ctx);
   void OnUpdate(rime::Context* ctx);
   bool HandleIdsHotkey(const rime::KeyEvent& key_event, rime::Context* ctx);
-  bool HandleSelectionKey(int digit, rime::Context* ctx);
+  bool MatchesKeyEvent(const rime::KeyEvent& key_event,
+                       const rime::KeyEvent& target) const;
   bool MatchesVariantReplaceKey(const rime::KeyEvent& key_event) const;
   bool TryReplaceVariant(rime::Context* ctx);
 
@@ -48,6 +49,8 @@ class IdsReverseProcessor : public rime::Processor {
   bool saved_auto_commit_ = false;
   rime::KeyEvent variant_replace_key_;
   bool has_variant_replace_key_ = false;
+  rime::KeyEvent ids_commit_key_;
+  bool has_ids_commit_key_ = false;
 };
 
 // I 模式整段打标签；O 模式动态分段。

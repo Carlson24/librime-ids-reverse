@@ -254,11 +254,13 @@ whole layer (code plus its following quote) once it is a single character.
 - **Processor**: Return confirms the highlighted candidate when a menu exists,
   otherwise turns a pending code into a component; Backspace removes pending
   text, shortens a multi-character layer by one character, or removes the last
-  state layer; `1`–`6` and `;` select; space confirms; `/` starts a variant
+  state layer; space confirms; `/` starts a variant
   query; `Shift+V` replaces the preedit character with the selected variant;
   letters are pushed as input **without lowercasing**, so uppercase auxiliary
   codes reach the normal translator; `-`/`+`/`!` are committed as postfix
-  operator layers when the stack has enough operands. Parentheses are ignored.
+  operator layers when the stack has enough operands. Candidate number/semicolon
+  selection is left to the schema's own `selector`; `ids_commit_key` commits the
+  highlighted candidate's IDS structure. Parentheses are ignored.
   After deleting/shortening state it re-tags the last retained segment as a
   hybrid result segment and forces a recompose. `select_notifier` temporarily
   disables `_auto_commit` and commits result candidates itself.

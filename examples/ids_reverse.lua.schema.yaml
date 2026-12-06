@@ -72,6 +72,7 @@ ids_reverse:
   ids_format: unicode
   variant_trigger: "/"
   variant_replace_key: "Shift+V"
+  ids_commit_key: "Control+Shift+I"
 
   search_prefix: "I"
   search_tag: ids_reverse_search
