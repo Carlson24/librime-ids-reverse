@@ -108,10 +108,10 @@ local function create_store_module(text)
     return ((x * 0x01010101) & 0xFFFFFFFF) >> 24
   end
 
-  --- 与 C++ 对齐的 FNV-1a 32 位叶子序列结构哈希。
-  local function leaf_struct_hash(tokens)
+  --- 与 C++ 对齐的 FNV-1a 32 位叶子序列结构哈希（支持指定前 n 个元素）。
+  local function leaf_struct_hash(tokens, n)
     local h = 2166136261
-    local n = #tokens
+    n = n or #tokens
     h = (h ~ (n & 0xFF)) * 16777619 & 0xFFFFFFFF
     h = (h ~ ((n >> 8) & 0xFF)) * 16777619 & 0xFFFFFFFF
     for i = 1, n do
@@ -453,6 +453,7 @@ local function create_store_module(text)
     self.variants_cache = {}
     self.term_words_cache = {}
     self.term_words_cache_n = 0
+    self.token_atomics_cache = {}
 
     self:parse_tokens()
     self:parse_py()
@@ -495,6 +496,12 @@ local function create_store_module(text)
     if id >= self.num_chars then return 0 end
     local hb = self:ensure_hot_blob()
     return hb:byte(id * 16 + 8) or 0
+  end
+
+  function Store:hot_char_token(id)
+    if id >= self.num_chars then return NO_TOKEN end
+    local hb = self:ensure_hot_blob()
+    return (string.unpack("<I2", hb, id * 16 + 5))
   end
 
   function Store:hot(id)
@@ -575,6 +582,118 @@ local function create_store_module(text)
     return out
   end
 
+  --- 懒建 LEAF_STRUCT 存在位图 (64KB) 与 12-bit 哈希前缀桶，加速缺失剪枝与二分定位。
+  function Store:ensure_leaf_struct_index()
+    if self.leaf_struct_filter then
+      return self.leaf_struct_blob, self.leaf_struct_filter,
+             self.leaf_bucket_lo, self.leaf_bucket_hi
+    end
+    local lsb = self:ensure_leaf_struct_blob()
+    local cnt = self.leaf_struct_count
+    -- 524,288 bits (8192 * 64-bit) 位图过滤器，拒绝约 88% 无效哈希组合（O(1) 无解包）。
+    local filt = {}
+    for w = 1, 8192 do filt[w] = 0 end
+    local blo, bhi = {}, {}
+    local pos, rem, idx = 4, cnt, 0
+    local sunpack = string.unpack
+    local fmt_cache = U32_ARRAY_FORMAT
+    while rem > 0 do
+      local batch = rem < 128 and rem or 128
+      local fmt = fmt_cache[batch * 2]
+      if not fmt then
+        fmt = "<" .. string.rep("I4", batch * 2)
+        fmt_cache[batch * 2] = fmt
+      end
+      local vals = { sunpack(fmt, lsb, pos + 1) }
+      for j = 1, batch * 2, 2 do
+        local h = vals[j]
+        local slot = ((h ~ (h >> 13)) & 0x7FFFF)
+        local wi = (slot >> 6) + 1
+        filt[wi] = filt[wi] | (1 << (slot & 63))
+        local b = h >> 20
+        if not blo[b] then blo[b] = idx end
+        bhi[b] = idx + 1
+        idx = idx + 1
+      end
+      pos = pos + batch * 8
+      rem = rem - batch
+    end
+    self.leaf_struct_filter = filt
+    self.leaf_bucket_lo = blo
+    self.leaf_bucket_hi = bhi
+    return lsb, filt, blo, bhi
+  end
+
+  --- 对已规范化且升序排列的 tokens[1..want_n] 检索同构汉字；可直接写入目标列表。
+  function Store:lookup_sorted_leaf_structure(want, want_n, out, seen, got_buf)
+    if want_n == 0 then return out end
+    local hash = leaf_struct_hash(want, want_n)
+    local lsb, filt, blo, bhi = self:ensure_leaf_struct_index()
+    local slot = ((hash ~ (hash >> 13)) & 0x7FFFF)
+    if (filt[(slot >> 6) + 1] & (1 << (slot & 63))) == 0 then
+      return out
+    end
+    local bucket = hash >> 20
+    local lo = blo[bucket]
+    if not lo then return out end
+    local hi = bhi[bucket]
+    while lo < hi do
+      local mid = lo + (hi - lo) // 2
+      local h = rd32(lsb, 4 + mid * 8)
+      if h < hash then lo = mid + 1 else hi = mid end
+    end
+    local got = want_n <= 4 and (got_buf or {}) or {}
+    local tok_canon = self.tok_canon
+    local limit_cnt = self.leaf_struct_count
+    for i = lo, limit_cnt - 1 do
+      local base = 4 + i * 8
+      if rd32(lsb, base) ~= hash then break end
+      local id = rd32(lsb, base + 4)
+      local lv = self:leaves(id)
+      if #lv == want_n then
+        if tok_canon then
+          for j = 1, want_n do
+            local t = lv[j]
+            got[j] = tok_canon[t] or t
+          end
+        else
+          for j = 1, want_n do got[j] = lv[j] end
+        end
+        if want_n == 2 then
+          if got[1] > got[2] then got[1], got[2] = got[2], got[1] end
+        elseif want_n == 3 then
+          local a, b, c = got[1], got[2], got[3]
+          if a > b then a, b = b, a end
+          if b > c then b, c = c, b end
+          if a > b then a, b = b, a end
+          got[1], got[2], got[3] = a, b, c
+        elseif want_n == 4 then
+          local a, b, c, d = got[1], got[2], got[3], got[4]
+          if a > b then a, b = b, a end
+          if c > d then c, d = d, c end
+          if a > c then a, c = c, a end
+          if b > d then b, d = d, b end
+          if b > c then b, c = c, b end
+          got[1], got[2], got[3], got[4] = a, b, c, d
+        elseif want_n > 4 then
+          table.sort(got)
+        end
+        local same = true
+        for j = 1, want_n do
+          if got[j] ~= want[j] then same = false; break end
+        end
+        if same then
+          if not out then out = {} end
+          if not seen or not seen[id] then
+            if seen then seen[id] = true end
+            out[#out + 1] = id
+          end
+        end
+      end
+    end
+    return out
+  end
+
   --- 按规范化后的叶子多重集哈希二分检索同构汉字。
   function Store:lookup_leaf_structure(tokens)
     local out = {}
@@ -582,32 +701,7 @@ local function create_store_module(text)
     local want = {}
     for i = 1, #tokens do want[i] = self:canon_token(tokens[i]) end
     table.sort(want)
-    local hash = leaf_struct_hash(want)
-    local lsb = self:ensure_leaf_struct_blob()
-    local lo, hi = 0, self.leaf_struct_count
-    while lo < hi do
-      local mid = lo + (hi - lo) // 2
-      local h = rd32(lsb, 4 + mid * 8)
-      if h < hash then lo = mid + 1 else hi = mid end
-    end
-    local got = {}
-    local want_n = #want
-    for i = lo, self.leaf_struct_count - 1 do
-      local base = 4 + i * 8
-      if rd32(lsb, base) ~= hash then break end
-      local id = rd32(lsb, base + 4)
-      local lv = self:leaves(id)
-      if #lv == want_n then
-        for j = 1, want_n do got[j] = self:canon_token(lv[j]) end
-        table.sort(got)
-        local same = true
-        for j = 1, want_n do
-          if got[j] ~= want[j] then same = false; break end
-        end
-        if same then out[#out + 1] = id end
-      end
-    end
-    return out
+    return self:lookup_sorted_leaf_structure(want, #want, out, nil, nil)
   end
 
   -- -------------------------------------------------------------------------
