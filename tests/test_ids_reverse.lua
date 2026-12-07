@@ -425,4 +425,14 @@ local ren_mu_kou = hybrid({ "人", "木", "口" })
 ok(utf8.char(store:cp_of_id(ren_mu_kou[1])) == "保",
    "O 人木口 常见基本字首选 保")
 
+-- 𰁜 -> 亦 归一化（蛮/变/恋 等常用字可正常用“亦/yi”检出）
+ok(utf8.char(store:cp_of_id(search("yichong")[1])) == "蛮",
+   "I yichong 首选 蛮")
+ok(utf8.char(store:cp_of_id(hybrid({ "亦", "虫" })[1])) == "蛮",
+   "O 亦虫 首选 蛮")
+local yiyou_pos = index_of(search("yiyou"), "变")
+ok(yiyou_pos ~= nil and yiyou_pos <= 5, "I yiyou 前排包含 变")
+ok(utf8.char(store:cp_of_id(search("yixin")[1])) == "恋",
+   "I yixin 首选 恋")
+
 print(string.format("全部通过：%d 项", passed))

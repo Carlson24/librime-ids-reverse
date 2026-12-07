@@ -63,6 +63,7 @@ inline const std::vector<std::vector<std::string>>& EquivGroups() {
       {"齒", "齿"},
       {"日", "曰"},
       {"⻑", "長", "镸", "长"},
+      {"亦", "𰁜"},
       {"㇒", "㇓", "丿"},
       {"㇐", "一"},
       {"㇑", "㇚", "丨", "亅"},
@@ -388,6 +389,7 @@ inline const std::map<std::string, std::vector<std::string>>& RadicalPinyin() {
       {"亚", {"ya"}},
       {"亞", {"ya"}},
       {"亠", {"wen", "tou"}},
+      {"亦", {"yi"}},
       {"亶", {"dan"}},
       {"人", {"ren"}},
       {"亻", {"ren"}},
@@ -841,6 +843,7 @@ inline const std::map<std::string, std::vector<std::string>>& RadicalPinyin() {
       {"𭕄", {"xing"}},
       {"𭠍", {"ge"}},
       {"𮯲", {"niu"}},
+      {"𰁜", {"yi"}},
       {"𰃮", {"gai"}},
   };
   return kMap;
@@ -956,7 +959,7 @@ inline const std::map<std::string, std::vector<std::string>>& RadicalPreferredOr
       {"xin", {"忄", "心", "⺖", "⺗"}},
       {"xing", {"兴", "𭕄"}},
       {"yan", {"讠", "言", "訁", "炎", "严", "延", "岩", "眼", "燕", "匽"}},
-      {"yi", {"一", "乙", "衤", "衣", "义", "乂", "亿", "已", "以", "⺭"}},
+      {"yi", {"一", "乙", "衤", "衣", "义", "乂", "亿", "已", "以", "亦", "⺭"}},
       {"you", {"又", "友", "右", "由", "有", "尤", "酉", "幼"}},
       {"yu", {"鱼", "魚", "雨", "羽", "玉"}},
       {"yue", {"月", "肉", "⺝", "⺼"}},
