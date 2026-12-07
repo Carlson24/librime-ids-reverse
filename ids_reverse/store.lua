@@ -33,6 +33,9 @@ local function create_store_module(text)
   local SEC_ATOMIC_SET = 18
   local SEC_LEAF_STRUCT = 19
   local SEC_PY_CHAR = 20
+  local SEC_LEAF_IDX = 21
+
+  local FLAG_ID_SORTED_BY_FREQ = 1
 
   local NO_TOKEN = text.NO_TOKEN
   local INVALID_ID = text.INVALID_ID
@@ -42,8 +45,40 @@ local function create_store_module(text)
   local BLOCK_ALIAS_MAP = text.BLOCK_ALIAS_MAP
   local log_error = text.log_error
 
-  -- -------------------------------------------------------------------------
-  -- 小端解包、位运算与定长数组格式缓存
+  local function tg_new(cap)
+    return { prev = {}, cur = {}, n = 0, cap = cap }
+  end
+
+  local function tg_get(c, k)
+    local v = c.cur[k]
+    if v ~= nil then return v end
+    v = c.prev[k]
+    if v ~= nil then
+      if c.n >= c.cap then
+        c.prev = c.cur
+        c.cur = {}
+        c.n = 0
+      end
+      c.n = c.n + 1
+      c.cur[k] = v
+      return v
+    end
+    return nil
+  end
+
+  local function tg_put(c, k, v)
+    if c.cur[k] == nil then
+      if c.n >= c.cap then
+        c.prev = c.cur
+        c.cur = {}
+        c.n = 0
+      end
+      c.n = c.n + 1
+    end
+    c.cur[k] = v
+  end
+
+  --- 小端解包、位运算与定长数组格式缓存
   -- -------------------------------------------------------------------------
 
   local function rd16(blob, off)
@@ -370,6 +405,7 @@ local function create_store_module(text)
     end
     self.version = version
     self.flags = flags
+    self.id_sorted_by_freq = (flags & FLAG_ID_SORTED_BY_FREQ) ~= 0
     self.max_cp = max_cp
     self.num_chars = num_chars
     self.num_keys = nkeys
@@ -440,19 +476,19 @@ local function create_store_module(text)
       self:close()
       return nil, "bad LEAF_STRUCT section"
     end
+    if self.sections[SEC_LEAF_IDX] then
+      self.leaf_idx_off = self.sections[SEC_LEAF_IDX].off
+      self.leaf_idx_len = self.sections[SEC_LEAF_IDX].len
+    end
 
-    self.hot_cache = {}
-    self.hot_cache_n = 0
+    self.hot_cache = tg_new(1024)
     self.literal_token_cache = {}
-    self.cold_cache = {}
-    self.cold_cache_n = 0
-    self.leaves_cache = {}
-    self.leaves_cache_n = 0
-    self.atoms_cache = {}
-    self.atoms_cache_n = 0
-    self.variants_cache = {}
-    self.term_words_cache = {}
-    self.term_words_cache_n = 0
+    self.cold_cache = tg_new(512)
+    self.leaves_cache = tg_new(2048)
+    self.atoms_cache = tg_new(2048)
+    self.variants_cache = tg_new(2048)
+    self.term_words_cache = tg_new(128)
+    self.allowed_words_cache = {}
     self.token_atomics_cache = {}
 
     self:parse_tokens()
@@ -509,7 +545,7 @@ local function create_store_module(text)
       return { freq = 0, char_token = NO_TOKEN, depth = 0,
                block = 0, leaf_off = 0, atom_off = 0 }
     end
-    local hit = self.hot_cache[id]
+    local hit = tg_get(self.hot_cache, id)
     if hit then return hit end
     local hb = self:ensure_hot_blob()
     local freq, char_token, depth, block, leaf_off, atom_off =
@@ -517,12 +553,7 @@ local function create_store_module(text)
     local rec = { freq = freq, char_token = char_token,
                   depth = depth, block = block,
                   leaf_off = leaf_off, atom_off = atom_off }
-    if self.hot_cache_n >= 1024 then
-      self.hot_cache = {}
-      self.hot_cache_n = 0
-    end
-    self.hot_cache_n = self.hot_cache_n + 1
-    self.hot_cache[id] = rec
+    tg_put(self.hot_cache, id, rec)
     return rec
   end
 
@@ -532,7 +563,7 @@ local function create_store_module(text)
 
   function Store:cold(id)
     if id >= self.num_chars then return "", "" end
-    local hit = self.cold_cache[id]
+    local hit = tg_get(self.cold_cache, id)
     if hit then return hit[1], hit[2] end
     local cold_off = self:cold_idx(id)
     local p = self.cold_off + cold_off
@@ -541,44 +572,29 @@ local function create_store_module(text)
     p = p + 2 + py_len
     local ids_len = self:rd16(p)
     local ids = ids_len > 0 and self:read_slice(p + 2, ids_len) or ""
-    if self.cold_cache_n >= 512 then
-      self.cold_cache = {}
-      self.cold_cache_n = 0
-    end
-    self.cold_cache_n = self.cold_cache_n + 1
-    self.cold_cache[id] = { py, ids }
+    tg_put(self.cold_cache, id, { py, ids })
     return py, ids
   end
 
   function Store:leaves(id)
     if id >= self.num_chars then return {} end
-    local hit = self.leaves_cache[id]
+    local hit = tg_get(self.leaves_cache, id)
     if hit then return hit end
     local hb = self:ensure_hot_blob()
     local leaf_off = string.unpack("<I4", hb, id * 16 + 9)
     local out = unpack_blob_tokens(self:ensure_leaves_blob(), leaf_off)
-    if self.leaves_cache_n >= 2048 then
-      self.leaves_cache = {}
-      self.leaves_cache_n = 0
-    end
-    self.leaves_cache_n = self.leaves_cache_n + 1
-    self.leaves_cache[id] = out
+    tg_put(self.leaves_cache, id, out)
     return out
   end
 
   function Store:atomics(id)
     if id >= self.num_chars then return {} end
-    local hit = self.atoms_cache[id]
+    local hit = tg_get(self.atoms_cache, id)
     if hit then return hit end
     local hb = self:ensure_hot_blob()
     local atom_off = string.unpack("<I4", hb, id * 16 + 13)
     local out = unpack_blob_tokens(self:ensure_atoms_blob(), atom_off)
-    if self.atoms_cache_n >= 2048 then
-      self.atoms_cache = {}
-      self.atoms_cache_n = 0
-    end
-    self.atoms_cache_n = self.atoms_cache_n + 1
-    self.atoms_cache[id] = out
+    tg_put(self.atoms_cache, id, out)
     return out
   end
 
@@ -589,6 +605,33 @@ local function create_store_module(text)
              self.leaf_bucket_lo, self.leaf_bucket_hi
     end
     local lsb = self:ensure_leaf_struct_blob()
+    if self.leaf_idx_off and self.leaf_idx_len == 8192 * 8 + 4096 * 8 then
+      local buf = self:read_slice(self.leaf_idx_off, self.leaf_idx_len)
+      local sunpack = string.unpack
+      local filt, blo, bhi = {}, {}, {}
+      local u64_fmt = array_format(U64_ARRAY_FORMAT, 256, "I8")
+      local pos = 0
+      for base = 0, 8191, 256 do
+        local vals = { sunpack(u64_fmt, buf, pos + 1) }
+        for i = 1, 256 do filt[base + i] = vals[i] end
+        pos = pos + 2048
+      end
+      local u32_fmt = array_format(U32_ARRAY_FORMAT, 256, "I4")
+      for base = 0, 4095, 256 do
+        local vals = { sunpack(u32_fmt, buf, pos + 1) }
+        for i = 1, 256 do blo[base + i] = vals[i] end
+        pos = pos + 1024
+      end
+      for base = 0, 4095, 256 do
+        local vals = { sunpack(u32_fmt, buf, pos + 1) }
+        for i = 1, 256 do bhi[base + i] = vals[i] end
+        pos = pos + 1024
+      end
+      self.leaf_struct_filter = filt
+      self.leaf_bucket_lo = blo
+      self.leaf_bucket_hi = bhi
+      return lsb, filt, blo, bhi
+    end
     local cnt = self.leaf_struct_count
     -- 524,288 bits (8192 * 64-bit) 位图过滤器，拒绝约 88% 无效哈希组合（O(1) 无解包）。
     local filt = {}
@@ -610,7 +653,7 @@ local function create_store_module(text)
         local slot = ((h ~ (h >> 13)) & 0x7FFFF)
         local wi = (slot >> 6) + 1
         filt[wi] = filt[wi] | (1 << (slot & 63))
-        local b = h >> 20
+        local b = (h >> 20) + 1
         if not blo[b] then blo[b] = idx end
         bhi[b] = idx + 1
         idx = idx + 1
@@ -633,9 +676,9 @@ local function create_store_module(text)
     if (filt[(slot >> 6) + 1] & (1 << (slot & 63))) == 0 then
       return out
     end
-    local bucket = hash >> 20
+    local bucket = (hash >> 20) + 1
     local lo = blo[bucket]
-    if not lo then return out end
+    if not lo or lo == 0xFFFFFFFF then return out end
     local hi = bhi[bucket]
     while lo < hi do
       local mid = lo + (hi - lo) // 2
@@ -927,6 +970,15 @@ local function create_store_module(text)
     return unpack_u32_slice(self:read_slice(self.post_off + entry.head_off, n * 4), n)
   end
 
+  function Store:head_ids_slice(entry, offset0, count)
+    local rem = entry.head_cnt - (offset0 or 0)
+    if rem <= 0 then return {} end
+    local n = (count and count < rem) and count or rem
+    if n <= 0 then return {} end
+    return unpack_u32_slice(
+        self:read_slice(self.post_off + entry.head_off + (offset0 or 0) * 4, n * 4), n)
+  end
+
   --- 解码并缓存大集合 key 的 64 位倒排位图数组。
   function Store:get_words(entry)
     local w = entry._words
@@ -1019,7 +1071,7 @@ local function create_store_module(text)
     end
     local cache = self.term_words_cache
     if cache_key and cache then
-      local hit = cache[cache_key]
+      local hit = tg_get(cache, cache_key)
       if hit then return hit end
     end
     local words_count = (self.num_chars + 63) >> 6
@@ -1061,28 +1113,52 @@ local function create_store_module(text)
       end
     end
     if cache_key and cache then
-      if self.term_words_cache_n >= 128 then
-        self.term_words_cache = {}
-        cache = self.term_words_cache
-        self.term_words_cache_n = 0
-      end
-      self.term_words_cache_n = self.term_words_cache_n + 1
-      cache[cache_key] = w
+      tg_put(cache, cache_key, w)
     end
     return w
+  end
+
+  --- 预构建并缓存 disabled_blocks 对应的允许字 ID 64 位位图。
+  function Store:allowed_words(disabled_blocks, cache_key)
+    if not disabled_blocks or next(disabled_blocks) == nil then return nil end
+    local ck = cache_key or ""
+    local hit = self.allowed_words_cache[ck]
+    if hit then return hit end
+    local words_count = (self.num_chars + 63) >> 6
+    local n = self.num_chars
+    local hb = self:ensure_hot_blob()
+    local sbyte = string.byte
+    local out = {}
+    local id = 0
+    for w = 1, words_count do
+      local word = 0
+      local lim = n - id
+      if lim > 64 then lim = 64 end
+      for b = 0, lim - 1 do
+        local blk = sbyte(hb, (id + b) * 16 + 8) or 0
+        if not disabled_blocks[blk] then
+          word = word | (1 << b)
+        end
+      end
+      out[w] = word
+      id = id + 64
+    end
+    self.allowed_words_cache[ck] = out
+    return out
   end
 
   --- 读取汉字 id 的异体字 ID 列表。
   function Store:variants(id)
     if id >= self.num_chars or not self.var_mask_off then return {} end
-    local hit = self.variants_cache[id]
+    local hit = tg_get(self.variants_cache, id)
     if hit then return hit end
     local word = id >> 5
     local bit = id & 31
     local w = self:rd32(self.var_mask_off + word * 4)
     if (w & (1 << bit)) == 0 then
-      self.variants_cache[id] = {}
-      return self.variants_cache[id]
+      local empty = {}
+      tg_put(self.variants_cache, id, empty)
+      return empty
     end
     local rank = 0
     if word > 0 then
@@ -1104,7 +1180,7 @@ local function create_store_module(text)
         out[i] = rd32(slice, (i - 1) * 4)
       end
     end
-    self.variants_cache[id] = out
+    tg_put(self.variants_cache, id, out)
     return out
   end
 

@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -752,9 +751,8 @@ class HybridFilterTranslation : public rime::PrefetchTranslation {
   bool Replenish() override {
     // 防止底层翻译器（预测、句子等）产生海量候选时长时间扫描。
     constexpr size_t kMaxScan = 2000;
-    size_t scanned = 0;
     while (cache_.empty()) {
-      if (scanned++ >= kMaxScan)
+      if (scanned_++ >= kMaxScan)
         break;
       an<Candidate> next = translation_->Peek();
       if (!next) {
@@ -796,7 +794,8 @@ class HybridFilterTranslation : public rime::PrefetchTranslation {
  private:
   Context* ctx_;
   bool delegated_component_ = false;
-  std::set<std::string> seen_;
+  size_t scanned_ = 0;
+  rime::hash_set<std::string> seen_;
 };
 
 }  // namespace
@@ -810,15 +809,14 @@ bool IdsReverseFilter::AppliesToSegment(Segment* segment) {
   suppress_ = false;
   Context* ctx = engine_ ? engine_->context() : nullptr;
   if (!ctx || !segment || ctx->get_option("ascii_mode"))
-    return true;
-  if (ctx->input() != config_.search.prefix)
-    return true;
-  if (segment->start != 0 ||
-      segment->end != static_cast<size_t>(config_.search.prefix.size())) {
+    return false;
+  const std::string& inp = ctx->input();
+  if (inp == config_.search.prefix && segment->start == 0 &&
+      segment->end == static_cast<size_t>(config_.search.prefix.size())) {
+    suppress_ = true;
     return true;
   }
-  suppress_ = true;
-  return true;
+  return IsReverseActive(ctx, config_.hybrid.prefix);
 }
 
 an<rime::Translation> IdsReverseFilter::Apply(an<rime::Translation> translation,

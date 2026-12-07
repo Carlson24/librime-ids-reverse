@@ -13,6 +13,14 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#else
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #endif
 
 namespace ids_reverse {
@@ -88,7 +96,7 @@ const rime::hash_map<std::string, int>& BlockAliasMap() {
 }
 
 // ---------------------------------------------------------------------------
-// MappedFile：POSIX mmap；Windows 退化为整读缓冲。
+// MappedFile：POSIX mmap / Windows MapViewOfFile 零拷贝只读映射。
 // ---------------------------------------------------------------------------
 
 struct IdsStore::MappedFile {
@@ -104,8 +112,17 @@ struct IdsStore::MappedFile {
       ::close(fd);
   }
 #else
-  std::string buf;
-  ~MappedFile() = default;
+  HANDLE file = INVALID_HANDLE_VALUE;
+  HANDLE mapping = nullptr;
+  void* addr = nullptr;
+  ~MappedFile() {
+    if (addr)
+      ::UnmapViewOfFile(addr);
+    if (mapping)
+      ::CloseHandle(mapping);
+    if (file != INVALID_HANDLE_VALUE)
+      ::CloseHandle(file);
+  }
 #endif
 };
 
@@ -149,6 +166,7 @@ bool IdsStore::Parse() {
     return false;
   if (Rd16(base_ + 4) != 4)
     return false;  // 仅支持 IDS4 v4（含必需 PY_CHAR section）。
+  flags_ = Rd16(base_ + 6);
   max_cp_ = Rd32(base_ + 8);
   num_chars_ = Rd32(base_ + 12);
   uint32_t nkeys = Rd32(base_ + 16);
@@ -169,6 +187,8 @@ bool IdsStore::Parse() {
   uint64_t atomset_len = 0;
   const uint8_t* leaf_struct_sec = nullptr;
   uint64_t leaf_struct_len = 0;
+  const uint8_t* leaf_idx_sec = nullptr;
+  uint64_t leaf_idx_len = 0;
   uint64_t var_off_len = 0;
 
   for (uint32_t i = 0; i < nsec; ++i) {
@@ -241,6 +261,10 @@ bool IdsStore::Parse() {
         leaf_struct_sec = p;
         leaf_struct_len = len;
         break;
+      case kSecLeafIdx:
+        leaf_idx_sec = p;
+        leaf_idx_len = len;
+        break;
       default:
         break;
     }
@@ -267,8 +291,13 @@ bool IdsStore::Parse() {
     return false;
   if (leaf_struct_count_ != num_chars_)
     return false;
+  if (leaf_idx_sec && leaf_idx_len == 8192ULL * 8ULL + 4096ULL * 8ULL) {
+    leaf_idx_filt_ = reinterpret_cast<const uint64_t*>(leaf_idx_sec);
+    leaf_idx_blo_ = reinterpret_cast<const uint32_t*>(leaf_idx_sec + 8192 * 8);
+    leaf_idx_bhi_ = leaf_idx_blo_ + 4096;
+  }
 
-  // TOKENS
+  // TOKENS：直接把 string_view 指向 mmap 区域，零堆字符串分配。
   {
     const uint8_t* p = tokens_sec;
     const uint8_t* end = tokens_sec + tokens_len;
@@ -276,8 +305,9 @@ bool IdsStore::Parse() {
       return false;
     num_tokens_ = Rd16(p);
     p += 2;
-    token_str_.reserve(num_tokens_);
+    token_sv_.reserve(num_tokens_);
     token_cp_.reserve(num_tokens_);
+    token_index_.reserve(num_tokens_);
     for (uint16_t t = 0; t < num_tokens_; ++t) {
       if (p + 2 > end)
         return false;
@@ -285,12 +315,12 @@ bool IdsStore::Parse() {
       p += 2;
       if (p + len + 4 > end)
         return false;
-      std::string s(reinterpret_cast<const char*>(p), len);
+      std::string_view sv(reinterpret_cast<const char*>(p), len);
       p += len;
       uint32_t cp = Rd32(p);
       p += 4;
-      token_index_[s] = t;
-      token_str_.push_back(std::move(s));
+      token_index_.emplace(sv, t);
+      token_sv_.push_back(sv);
       token_cp_.push_back(cp);
     }
   }
@@ -327,36 +357,9 @@ bool IdsStore::Parse() {
     }
   }
 
-  // PY_CHAR: pinyin -> all character ids（O 模式候选，含异读）。
-  {
-    const uint8_t* p = pychar_sec;
-    const uint8_t* end = pychar_sec + pychar_len;
-    if (p + 2 > end)
-      return false;
-    uint16_t np = Rd16(p);
-    p += 2;
-    for (uint16_t k = 0; k < np; ++k) {
-      if (p + 2 > end)
-        return false;
-      uint16_t len = Rd16(p);
-      p += 2;
-      if (p + len + 2 > end)
-        return false;
-      std::string py(reinterpret_cast<const char*>(p), len);
-      p += len;
-      uint16_t m = Rd16(p);
-      p += 2;
-      if (p + static_cast<size_t>(m) * 4 > end)
-        return false;
-      std::vector<uint32_t> ids;
-      ids.reserve(m);
-      for (uint16_t j = 0; j < m; ++j) {
-        ids.push_back(Rd32(p));
-        p += 4;
-      }
-      py_char_map_[py] = std::move(ids);
-    }
-  }
+  // PY_CHAR：记录段指针，在首次 O 模式拼音查字时按需解包。
+  pychar_sec_ = pychar_sec;
+  pychar_len_ = pychar_len;
 
   // KEY_REC
   key_entries_.reserve(nkeys);
@@ -397,6 +400,117 @@ bool IdsStore::Parse() {
   return true;
 }
 
+void IdsStore::EnsurePyCharParsed() const {
+  std::call_once(py_char_once_, [this]() {
+    if (!pychar_sec_ || pychar_len_ < 2)
+      return;
+    const uint8_t* p = pychar_sec_;
+    const uint8_t* end = pychar_sec_ + pychar_len_;
+    uint16_t np = Rd16(p);
+    p += 2;
+    for (uint16_t k = 0; k < np; ++k) {
+      if (p + 2 > end)
+        return;
+      uint16_t len = Rd16(p);
+      p += 2;
+      if (p + len + 2 > end)
+        return;
+      std::string py(reinterpret_cast<const char*>(p), len);
+      p += len;
+      uint16_t m = Rd16(p);
+      p += 2;
+      if (p + static_cast<size_t>(m) * 4 > end)
+        return;
+      std::vector<uint32_t> ids;
+      ids.reserve(m);
+      for (uint16_t j = 0; j < m; ++j) {
+        ids.push_back(Rd32(p));
+        p += 4;
+      }
+      py_char_map_.emplace(std::move(py), std::move(ids));
+    }
+  });
+}
+
+const std::map<std::string, std::vector<uint32_t>>& IdsStore::py_char_map()
+    const {
+  EnsurePyCharParsed();
+  return py_char_map_;
+}
+
+std::shared_ptr<const std::vector<uint64_t>> IdsStore::GetAllowedWords(
+    const rime::hash_set<int>& disabled_blocks) const {
+  uint32_t mask = 0;
+  for (int b : disabled_blocks) {
+    if (b >= 0 && b < 32)
+      mask |= (1u << b);
+  }
+  std::lock_guard<std::mutex> lock(cache_mutex_);
+  auto it = allowed_words_cache_.find(mask);
+  if (it != allowed_words_cache_.end())
+    return it->second;
+  const uint32_t words = word_count();
+  auto out = std::make_shared<std::vector<uint64_t>>(words, 0ULL);
+  for (uint32_t id = 0; id < num_chars_; ++id) {
+    uint8_t blk = hot_[id].block;
+    if (blk < 32 && (mask & (1u << blk)))
+      continue;
+    (*out)[id >> 6] |= (1ULL << (id & 63));
+  }
+  allowed_words_cache_[mask] = out;
+  return out;
+}
+
+void IdsStore::LookupSortedLeafStructure(
+    const uint16_t* want,
+    size_t want_n,
+    std::vector<uint32_t>* out,
+    std::vector<uint16_t>* got_buf) const {
+  if (want_n == 0 || !leaf_struct_ || leaf_struct_count_ == 0)
+    return;
+  uint32_t hash = LeafStructHash(want, want_n);
+  uint32_t lo = 0;
+  uint32_t hi = leaf_struct_count_;
+  if (leaf_idx_filt_) {
+    uint32_t slot = (hash ^ (hash >> 13)) & 0x7FFFFu;
+    if (((leaf_idx_filt_[slot >> 6] >> (slot & 63)) & 1ULL) == 0)
+      return;
+    uint32_t bucket = hash >> 20;
+    uint32_t blo = leaf_idx_blo_[bucket];
+    if (blo == 0xFFFFFFFFu)
+      return;
+    lo = blo;
+    hi = leaf_idx_bhi_[bucket];
+  }
+  while (lo < hi) {
+    uint32_t mid = lo + (hi - lo) / 2;
+    if (LeafStructHashAt(mid) < hash)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+
+  for (uint32_t i = lo; i < leaf_struct_count_; ++i) {
+    if (LeafStructHashAt(i) != hash)
+      break;
+    uint32_t id = LeafStructIdAt(i);
+    const uint16_t* leaves = nullptr;
+    uint16_t n = 0;
+    Leaves(id, &leaves, &n);
+    if (n != want_n)
+      continue;
+    got_buf->clear();
+    got_buf->reserve(n);
+    for (uint16_t j = 0; j < n; ++j)
+      got_buf->push_back(CanonToken(leaves[j]));
+    std::sort(got_buf->begin(), got_buf->end());
+    if (got_buf->size() == want_n &&
+        std::equal(got_buf->begin(), got_buf->end(), want)) {
+      out->push_back(id);
+    }
+  }
+}
+
 std::vector<uint32_t> IdsStore::LookupLeafStructure(
     const std::vector<uint16_t>& tokens) const {
   std::vector<uint32_t> out;
@@ -408,36 +522,8 @@ std::vector<uint32_t> IdsStore::LookupLeafStructure(
   for (uint16_t t : tokens)
     want.push_back(CanonToken(t));
   std::sort(want.begin(), want.end());
-
-  uint32_t hash = LeafStructHash(want.data(), want.size());
-  uint32_t lo = 0;
-  uint32_t hi = leaf_struct_count_;
-  while (lo < hi) {
-    uint32_t mid = lo + (hi - lo) / 2;
-    if (LeafStructHashAt(mid) < hash)
-      lo = mid + 1;
-    else
-      hi = mid;
-  }
-
-  std::vector<uint16_t> got;
-  for (uint32_t i = lo; i < leaf_struct_count_; ++i) {
-    if (LeafStructHashAt(i) != hash)
-      break;
-    uint32_t id = LeafStructIdAt(i);
-    const uint16_t* leaves = nullptr;
-    uint16_t n = 0;
-    Leaves(id, &leaves, &n);
-    if (n != want.size())
-      continue;
-    got.clear();
-    got.reserve(n);
-    for (uint16_t j = 0; j < n; ++j)
-      got.push_back(CanonToken(leaves[j]));
-    std::sort(got.begin(), got.end());
-    if (got == want)
-      out.push_back(id);
-  }
+  std::vector<uint16_t> got_buf;
+  LookupSortedLeafStructure(want.data(), want.size(), &out, &got_buf);
   return out;
 }
 
@@ -469,20 +555,23 @@ bool IdsStore::Load(const fs::path& data_path, const fs::path& custom_path) {
   }
   file->data = static_cast<const uint8_t*>(file->addr);
 #else
-  {
-    std::ifstream f(data_path, std::ios::binary);
-    if (!f)
-      return false;
-    f.seekg(0, std::ios::end);
-    std::streamoff sz = f.tellg();
-    if (sz <= 0)
-      return false;
-    file->buf.resize(static_cast<size_t>(sz));
-    f.seekg(0, std::ios::beg);
-    f.read(&file->buf[0], sz);
-    file->data = reinterpret_cast<const uint8_t*>(file->buf.data());
-    file->size = static_cast<size_t>(sz);
-  }
+  file->file = ::CreateFileW(data_path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                             nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                             nullptr);
+  if (file->file == INVALID_HANDLE_VALUE)
+    return false;
+  LARGE_INTEGER li{};
+  if (!::GetFileSizeEx(file->file, &li) || li.QuadPart <= 0)
+    return false;
+  file->size = static_cast<size_t>(li.QuadPart);
+  file->mapping =
+      ::CreateFileMappingW(file->file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+  if (!file->mapping)
+    return false;
+  file->addr = ::MapViewOfFile(file->mapping, FILE_MAP_READ, 0, 0, 0);
+  if (!file->addr)
+    return false;
+  file->data = static_cast<const uint8_t*>(file->addr);
 #endif
 
   file_ = file;

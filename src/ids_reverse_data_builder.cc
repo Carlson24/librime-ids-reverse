@@ -543,6 +543,7 @@ class Builder {
   std::vector<uint8_t> tok_canon_;
   std::vector<uint8_t> atomic_set_;
   std::vector<uint8_t> leaf_struct_;
+  std::vector<uint8_t> leaf_idx_;
   std::vector<uint8_t> py_blob_;
   std::vector<uint8_t> py_char_blob_;
   std::vector<uint8_t> key_rec_;
@@ -1301,7 +1302,19 @@ void Builder::BuildDenseSpace() {
     }
   }
   chars_.assign(cps.begin(), cps.end());
-  std::sort(chars_.begin(), chars_.end());
+  std::sort(chars_.begin(), chars_.end(), [&](uint32_t a, uint32_t b) {
+    Weight fa = 0;
+    Weight fb = 0;
+    auto ia = freq_by_cp_.find(a);
+    if (ia != freq_by_cp_.end())
+      fa = ia->second;
+    auto ib = freq_by_cp_.find(b);
+    if (ib != freq_by_cp_.end())
+      fb = ib->second;
+    if (fa != fb)
+      return fa > fb;
+    return a < b;
+  });
   for (uint32_t i = 0; i < chars_.size(); ++i)
     id_of_cp_[chars_[i]] = i;
 }
@@ -1489,12 +1502,9 @@ IdsDataBuildResult Builder::Run() {
 
   if (tokens_.size() > 65534)
     return fail("too many tokens");
-  if (!tick("write", [&] { return WriteBinary(); }))
-    return fail("cannot write output file");
-
   if (tokens_.size() > 65534)
     return fail("too many tokens");
-  if (!WriteBinary())
+  if (!tick("write", [&] { return WriteBinary(); }))
     return fail("cannot write output file");
 
   result.ok = true;
@@ -1699,6 +1709,27 @@ bool Builder::WriteBinary() {
     AppendU32(&leaf_struct_, rec.second);
   }
 
+  std::vector<uint64_t> leaf_filt(8192, 0);
+  std::vector<uint32_t> leaf_blo(4096, 0xFFFFFFFFu);
+  std::vector<uint32_t> leaf_bhi(4096, 0);
+  for (uint32_t idx = 0; idx < leaf_records.size(); ++idx) {
+    uint32_t h = leaf_records[idx].first;
+    uint32_t slot = (h ^ (h >> 13)) & 0x7FFFFu;
+    leaf_filt[slot >> 6] |= (1ull << (slot & 63));
+    uint32_t b = h >> 20;
+    if (leaf_blo[b] == 0xFFFFFFFFu)
+      leaf_blo[b] = idx;
+    leaf_bhi[b] = idx + 1;
+  }
+  leaf_idx_.clear();
+  leaf_idx_.reserve(8192 * 8 + 4096 * 8);
+  for (uint64_t w : leaf_filt)
+    AppendU64(&leaf_idx_, w);
+  for (uint32_t v : leaf_blo)
+    AppendU32(&leaf_idx_, v);
+  for (uint32_t v : leaf_bhi)
+    AppendU32(&leaf_idx_, v);
+
   py_blob_.clear();
   AppendU16(&py_blob_, static_cast<uint16_t>(pinyin_to_comps_.size()));
   for (const auto& kv : pinyin_to_comps_) {
@@ -1848,6 +1879,7 @@ bool Builder::WriteBinary() {
       {13, &key_rec_},      {10, &tokens_blob_}, {17, &tok_canon_},
       {18, &atomic_set_},   {11, &py_blob_},     {20, &py_char_blob_},
       {6, &leaves_},        {7, &atoms_},        {19, &leaf_struct_},
+      {21, &leaf_idx_},
       {14, &post_},         {4, &cold_idx_},     {9, &cold_},
       {15, &var_off_blob_}, {16, &var_blob_},    {2, &id2cp_},
   };
@@ -1873,7 +1905,8 @@ bool Builder::WriteBinary() {
   header.push_back('S');
   header.push_back('4');
   AppendU16(&header, static_cast<uint16_t>(kIds4Version));
-  AppendU16(&header, 0);
+  // flags bit 0 (1): char id is pre-sorted by (-freq, cp)
+  AppendU16(&header, 1);
   AppendU32(&header, kMaxCp);
   AppendU32(&header, n);
   AppendU32(&header, static_cast<uint32_t>(key_rec_.size() / 20));

@@ -46,10 +46,6 @@ class IdsReverseTranslator : public rime::Translator {
 
   // O 模式：部件/拼音/输入码混合检索。
   rime::an<rime::Translation> QueryHybrid(const rime::Segment& segment);
-  void BuildResultCandidates(IdsStore& store,
-                             const std::vector<uint32_t>& results,
-                             const rime::Segment& segment,
-                             rime::FifoTranslation* translation);
   void BuildVariantCandidates(IdsStore& store,
                               uint32_t base_id,
                               const std::string& base,

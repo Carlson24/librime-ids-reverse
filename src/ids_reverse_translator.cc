@@ -237,6 +237,76 @@ std::string BuildComment(IdsStore& store,
   return Join(parts, " ");
 }
 
+// 惰性候选列表：仅在翻页 Peek() 命中时才解包 COLD 与拼接 comment，
+// 避免一次为全量 60 个候选构建字符串。
+class IdsReverseResultTranslation : public rime::Translation {
+ public:
+  IdsReverseResultTranslation(IdsStore* store,
+                              std::vector<uint32_t> results,
+                              size_t start_pos,
+                              size_t end_pos,
+                              bool show_pinyin,
+                              bool show_ids,
+                              bool show_unicode,
+                              bool show_block,
+                              std::string ids_format,
+                              std::string preedit)
+      : store_(store),
+        results_(std::move(results)),
+        start_pos_(start_pos),
+        end_pos_(end_pos),
+        show_pinyin_(show_pinyin),
+        show_ids_(show_ids),
+        show_unicode_(show_unicode),
+        show_block_(show_block),
+        ids_format_(std::move(ids_format)),
+        preedit_(std::move(preedit)) {
+    set_exhausted(results_.empty());
+  }
+
+  bool Next() override {
+    if (exhausted())
+      return false;
+    current_.reset();
+    ++cursor_;
+    if (cursor_ >= results_.size()) {
+      set_exhausted(true);
+      return false;
+    }
+    return true;
+  }
+
+  rime::an<rime::Candidate> Peek() override {
+    if (exhausted())
+      return nullptr;
+    if (!current_) {
+      uint32_t id = results_[cursor_];
+      std::string ch = CpToUtf8(store_->CpOfId(id));
+      std::string comment =
+          BuildComment(*store_, id, show_pinyin_, show_ids_, show_unicode_,
+                       show_block_, ids_format_);
+      current_ = rime::New<rime::SimpleCandidate>(
+          "ids_reverse", start_pos_, end_pos_, ch, comment, preedit_);
+      current_->set_quality(100.0);
+    }
+    return current_;
+  }
+
+ private:
+  IdsStore* store_;
+  std::vector<uint32_t> results_;
+  size_t cursor_ = 0;
+  size_t start_pos_;
+  size_t end_pos_;
+  bool show_pinyin_;
+  bool show_ids_;
+  bool show_unicode_;
+  bool show_block_;
+  std::string ids_format_;
+  std::string preedit_;
+  rime::an<rime::Candidate> current_;
+};
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -292,18 +362,9 @@ rime::an<rime::Translation> IdsReverseTranslator::BuildSearchCandidates(
     if (config_.has_sw_block)
       show_block = ctx->get_option("show_block");
   }
-  auto translation = rime::New<rime::FifoTranslation>();
-  for (uint32_t id : results) {
-    std::string comment =
-        BuildComment(store, id, show_pinyin, show_ids, show_unicode, show_block,
-                     config_.ids_format);
-    std::string ch = CpToUtf8(store.CpOfId(id));
-    auto cand = rime::New<rime::SimpleCandidate>("ids_reverse", start_pos,
-                                                 end_pos, ch, comment, preedit);
-    cand->set_quality(100.0);
-    translation->Append(cand);
-  }
-  return translation;
+  return rime::New<IdsReverseResultTranslation>(
+      &store, results, start_pos, end_pos, show_pinyin, show_ids, show_unicode,
+      show_block, config_.ids_format, preedit);
 }
 
 rime::an<rime::Translation> IdsReverseTranslator::QuerySearch(
@@ -335,43 +396,9 @@ rime::an<rime::Translation> IdsReverseTranslator::QuerySearch(
   std::vector<uint32_t> results = Search(query_raw, Codec());
   if (results.empty())
     return nullptr;
-  return BuildSearchCandidates(results, prefix.empty() ? std::string() : input,
+  return BuildSearchCandidates(std::move(results),
+                               prefix.empty() ? std::string() : input,
                                start_pos, end_pos);
-}
-
-void IdsReverseTranslator::BuildResultCandidates(
-    IdsStore& store,
-    const std::vector<uint32_t>& results,
-    const rime::Segment& segment,
-    rime::FifoTranslation* translation) {
-  bool show_pinyin = config_.show_pinyin;
-  bool show_ids = config_.show_ids;
-  bool show_unicode = config_.show_unicode;
-  bool show_block = config_.show_block;
-  rime::Context* ctx = engine_ ? engine_->context() : nullptr;
-  if (ctx) {
-    if (config_.has_sw_pinyin)
-      show_pinyin = ctx->get_option("show_pinyin");
-    if (config_.has_sw_ids)
-      show_ids = ctx->get_option("show_ids");
-    if (config_.has_sw_unicode)
-      show_unicode = ctx->get_option("show_unicode");
-    if (config_.has_sw_block)
-      show_block = ctx->get_option("show_block");
-  }
-  std::string preedit = "\t";
-
-  for (uint32_t id : results) {
-    uint32_t cp = store.CpOfId(id);
-    std::string text = CpToUtf8(cp);
-    std::string comment =
-        BuildComment(store, id, show_pinyin, show_ids, show_unicode, show_block,
-                     config_.ids_format);
-    auto cand = rime::New<rime::SimpleCandidate>(
-        "ids_reverse", segment.start, segment.end, text, comment, preedit);
-    cand->set_quality(100.0);
-    translation->Append(cand);
-  }
 }
 
 void IdsReverseTranslator::BuildVariantCandidates(
@@ -515,7 +542,23 @@ rime::an<rime::Translation> IdsReverseTranslator::QueryHybrid(
     std::vector<uint32_t> results = SearchHybrid(
         store, st.components, Codec(), config_.max_results,
         config_.disabled_blocks_enabled ? &config_.disabled_blocks : nullptr);
-    BuildResultCandidates(store, results, segment, translation.get());
+    if (results.empty())
+      return nullptr;
+    bool show_pinyin = config_.show_pinyin;
+    bool show_ids = config_.show_ids;
+    bool show_unicode = config_.show_unicode;
+    bool show_block = config_.show_block;
+    if (config_.has_sw_pinyin)
+      show_pinyin = ctx->get_option("show_pinyin");
+    if (config_.has_sw_ids)
+      show_ids = ctx->get_option("show_ids");
+    if (config_.has_sw_unicode)
+      show_unicode = ctx->get_option("show_unicode");
+    if (config_.has_sw_block)
+      show_block = ctx->get_option("show_block");
+    return rime::New<IdsReverseResultTranslation>(
+        &store, std::move(results), segment.start, segment.end, show_pinyin,
+        show_ids, show_unicode, show_block, config_.ids_format, "\t");
   } else if (!pending.empty() && has_component) {
     // 纯 ASCII 部件编码交给普通 translator：单部件与多部件组词都由
     // 当前 schema 的词典/翻译器提供，不再使用 ids 内置候选。

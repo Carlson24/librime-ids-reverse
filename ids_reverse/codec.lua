@@ -319,8 +319,9 @@ local function create_codec_module(text, regex)
   end
 
   local codec_cache = {}
-  local seg_cache = {}
-  local seg_cache_n = 0
+  local seg_prev = {}
+  local seg_cur = {}
+  local seg_n = 0
 
   --- 获取或构建并缓存当前 schema 配置对应的 Codec 实例。
   function M.get_codec(store, config)
@@ -340,22 +341,35 @@ local function create_codec_module(text, regex)
   function M.segment_alpha_string(_store, chunk, codec)
     if chunk == "" then return {} end
     local key = codec.id .. ":" .. chunk
-    local hit = seg_cache[key]
+    local hit = seg_cur[key]
     if hit then return hit end
-    local result = codec:segment(chunk)
-    if seg_cache_n >= 2048 then
-      seg_cache = {}
-      seg_cache_n = 0
+    hit = seg_prev[key]
+    if hit then
+      if seg_n >= 2048 then
+        seg_prev = seg_cur
+        seg_cur = {}
+        seg_n = 0
+      end
+      seg_n = seg_n + 1
+      seg_cur[key] = hit
+      return hit
     end
-    if seg_cache[key] == nil then seg_cache_n = seg_cache_n + 1 end
-    seg_cache[key] = result
+    local result = codec:segment(chunk)
+    if seg_n >= 2048 then
+      seg_prev = seg_cur
+      seg_cur = {}
+      seg_n = 0
+    end
+    seg_n = seg_n + 1
+    seg_cur[key] = result
     return result
   end
 
   --- 清空音节切分结果缓存。
   function M.clear_cache()
-    seg_cache = {}
-    seg_cache_n = 0
+    seg_prev = {}
+    seg_cur = {}
+    seg_n = 0
   end
 
   return M

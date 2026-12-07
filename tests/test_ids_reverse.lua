@@ -435,4 +435,31 @@ ok(yiyou_pos ~= nil and yiyou_pos <= 5, "I yiyou 前排包含 变")
 ok(utf8.char(store:cp_of_id(search("yixin")[1])) == "恋",
    "I yixin 首选 恋")
 
+ok(store.id_sorted_by_freq == true, "IDS4 头部标志启用按频降序 id")
+local mono_ok = true
+for check_id = 0, math.min(store.num_chars - 2, 2000) do
+  if store:hot_freq(check_id) < store:hot_freq(check_id + 1) then
+    mono_ok = false
+    break
+  end
+end
+ok(mono_ok, "前 2000 个 id 频次单调非增")
+
+local no_ext_bc = { [2] = true, [3] = true }
+local blk_filtered = I.search_hybrid(store, { "人", "木" }, full, 60, no_ext_bc)
+ok(#blk_filtered > 0, "禁用扩B/扩C后 O 人木 仍有候选")
+local blk_clean = true
+for _, id in ipairs(blk_filtered) do
+  if no_ext_bc[store:hot_block(id)] then
+    blk_clean = false
+    break
+  end
+end
+ok(blk_clean, "提前截断路径不泄露已禁用分区汉字")
+
+local excl_hit = I.search_hybrid(store, { "木", "木", "口!" }, full, 60, nil)
+local excl_set = {}
+for _, id in ipairs(excl_hit) do excl_set[utf8.char(store:cp_of_id(id))] = true end
+ok(not excl_set["啉"], "提前截断路径与排除操作符(!)一致")
+
 print(string.format("全部通过：%d 项", passed))

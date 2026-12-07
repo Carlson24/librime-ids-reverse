@@ -1189,13 +1189,13 @@ def main():
             cp = ord(ch)
             if cp < MAX_CP:
                 all_cps.add(cp)
-    chars = sorted(all_cps)
+    freq_by_cp = {rec[0]: rec[1] for rec in meta_records}
+    chars = sorted(all_cps, key=lambda cp: (-freq_by_cp.get(cp, 0), cp))
     N = len(chars)
     id_of_cp = {cp: i for i, cp in enumerate(chars)}
 
     # ---- 全字符拼音索引（含异读）----
     # O 模式部件候选需要覆盖所有字，而不只是倒排索引里出现过的部件。
-    freq_by_cp = {rec[0]: rec[1] for rec in meta_records}
 
     def strip_tone(py):
         py = py.replace('ü', 'v').replace('Ü', 'V')
@@ -1466,6 +1466,22 @@ def main():
     print(f"LEAF_STRUCT: {len(leaf_struct_records)} records, "
           f"{len({h for h, _ in leaf_struct_records})} unique hashes.")
 
+    filt = [0] * 8192
+    blo = [0xFFFFFFFF] * 4096
+    bhi = [0] * 4096
+    for idx, (h, _) in enumerate(leaf_struct_records):
+        slot = (h ^ (h >> 13)) & 0x7FFFF
+        filt[slot >> 6] |= 1 << (slot & 63)
+        b = h >> 20
+        if blo[b] == 0xFFFFFFFF:
+            blo[b] = idx
+        bhi[b] = idx + 1
+    LEAF_IDX = (
+        struct.pack('<8192Q', *filt)
+        + struct.pack('<4096I', *blo)
+        + struct.pack('<4096I', *bhi)
+    )
+
     # ---- PY ----
     py_items = sorted(pinyin_to_comps.items())
     PB = bytearray()
@@ -1563,7 +1579,7 @@ def main():
         (12, KL), (13, bytes(KEY_REC)),
         (10, bytes(TB)), (17, CANON), (18, bytes(AS)), (11, bytes(PB)),
         (20, bytes(PC)),
-        (6, bytes(LEAVES)), (7, bytes(ATOMS)), (19, bytes(LS)),
+        (6, bytes(LEAVES)), (7, bytes(ATOMS)), (19, bytes(LS)), (21, LEAF_IDX),
         (14, bytes(POST)),
         (4, bytes(COLD_IDX)), (9, bytes(COLD)),
         (15, VAR_OFF_BLOB),
@@ -1581,7 +1597,8 @@ def main():
         table += struct.pack('<IIQQ', sec_type, 0, offset, len(data))
         blobs.append((offset, data))
         offset += len(data)
-    header = struct.pack('<4sHHIIIIII', b'IDS4', 4, 0, MAX_CP, N,
+    # flags bit 0 (1): char id is pre-sorted by (-freq, cp)
+    header = struct.pack('<4sHHIIIIII', b'IDS4', 4, 1, MAX_CP, N,
                          len(KEY_REC) // 20, len(sections), 0, 0)
 
     out = data_path("ids_data.bin")

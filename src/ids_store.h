@@ -9,7 +9,10 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include <rime/common.h>
@@ -50,7 +53,10 @@ enum SectionType {
   kSecAtomicSet = 18,
   kSecLeafStruct = 19,
   kSecPyChar = 20,
+  kSecLeafIdx = 21,
 };
+
+constexpr uint16_t kFlagIdSortedByFreq = 1;
 
 // 顶层部件多重集精确匹配的排序加分与分块保底分数。
 // 精确匹配基础分 1 亿，基本区 +3000 万 / 扩A +1500 万，保证同为精确匹配时
@@ -186,6 +192,10 @@ class IdsStore {
 
   uint32_t num_chars() const { return num_chars_; }
   uint32_t max_cp() const { return max_cp_; }
+  uint16_t flags() const { return flags_; }
+  bool id_sorted_by_freq() const {
+    return (flags_ & kFlagIdSortedByFreq) != 0;
+  }
 
   uint32_t IdOfCp(uint32_t cp) const {
     if (cp == 0 || cp >= max_cp_)
@@ -237,6 +247,11 @@ class IdsStore {
   // 查询顶层叶子多重集：内部完成 canonical 化、排序、hash 查找和 LEAVES 校验。
   std::vector<uint32_t> LookupLeafStructure(
       const std::vector<uint16_t>& tokens) const;
+  // 已归一化且升序排列的 tokens[0..n-1] 直查接口，零分配。
+  void LookupSortedLeafStructure(const uint16_t* want,
+                                 size_t n,
+                                 std::vector<uint32_t>* out,
+                                 std::vector<uint16_t>* got_buf) const;
 
   // 供 translator 直接解码 COLD：返回 py/ids 长度与指针。
   void Cold(uint32_t id,
@@ -254,9 +269,8 @@ class IdsStore {
 
   // tokens
   uint16_t NTokens() const { return num_tokens_; }
-  const std::string& TokenStr(uint16_t id) const {
-    static const std::string kEmpty;
-    return id < num_tokens_ ? token_str_[id] : kEmpty;
+  std::string_view TokenStr(uint16_t id) const {
+    return id < num_tokens_ ? token_sv_[id] : std::string_view();
   }
   uint32_t TokenCp(uint16_t id) const {
     return id < num_tokens_ ? token_cp_[id] : 0;
@@ -264,7 +278,7 @@ class IdsStore {
   uint16_t CanonToken(uint16_t id) const {
     return (tok_canon_ && id < num_tokens_) ? tok_canon_[id] : id;
   }
-  bool FindToken(const std::string& s, uint16_t* out) const {
+  bool FindToken(std::string_view s, uint16_t* out) const {
     auto it = token_index_.find(s);
     if (it == token_index_.end())
       return false;
@@ -391,10 +405,15 @@ class IdsStore {
   const std::map<std::string, std::vector<uint16_t>>& py_map() const {
     return py_map_;
   }
-  // O 模式部件候选：无调拼音 -> 全字符 id（按字频降序）。
-  const std::map<std::string, std::vector<uint32_t>>& py_char_map() const {
-    return py_char_map_;
-  }
+  // O 模式部件候选：无调拼音 -> 全字符 id（按字频降序，首次使用时惰性解析）。
+  const std::map<std::string, std::vector<uint32_t>>& py_char_map() const;
+
+  std::shared_ptr<const std::vector<uint64_t>> GetAllowedWords(
+      const rime::hash_set<int>& disabled_blocks) const;
+
+  using LiteralNodeCache = rime::hash_map<uint32_t, std::vector<uint16_t>>;
+  std::mutex& literal_cache_mutex() const { return literal_cache_mutex_; }
+  LiteralNodeCache& literal_cache() const { return literal_cache_; }
   const rime::hash_set<std::string>& valid_pinyins() const {
     return valid_pinyins_;
   }
@@ -410,6 +429,7 @@ class IdsStore {
   IdsStore& operator=(const IdsStore&) = delete;
 
   bool Parse();
+  void EnsurePyCharParsed() const;
   void ApplyCustomRules(const fs::path& path);
   bool SmallContains(const KeyEntry& e, uint32_t id) const;
 
@@ -434,19 +454,32 @@ class IdsStore {
   const uint16_t* tok_canon_ = nullptr;
   const uint8_t* leaf_struct_ = nullptr;
   uint32_t leaf_struct_count_ = 0;
+  const uint64_t* leaf_idx_filt_ = nullptr;
+  const uint32_t* leaf_idx_blo_ = nullptr;
+  const uint32_t* leaf_idx_bhi_ = nullptr;
+
+  const uint8_t* pychar_sec_ = nullptr;
+  uint64_t pychar_len_ = 0;
 
   uint32_t num_chars_ = 0;
   uint32_t max_cp_ = 0;
   uint32_t num_tokens_ = 0;
+  uint16_t flags_ = 0;
 
-  std::vector<std::string> token_str_;
+  std::vector<std::string_view> token_sv_;
   std::vector<uint32_t> token_cp_;
-  rime::hash_map<std::string, uint16_t> token_index_;
+  std::unordered_map<std::string_view, uint16_t> token_index_;
   rime::hash_set<uint16_t> atomic_tokens_;
   std::vector<KeyRec> key_entries_;
 
   std::map<std::string, std::vector<uint16_t>> py_map_;
-  std::map<std::string, std::vector<uint32_t>> py_char_map_;
+  mutable std::once_flag py_char_once_;
+  mutable std::map<std::string, std::vector<uint32_t>> py_char_map_;
+  mutable std::mutex cache_mutex_;
+  mutable rime::hash_map<uint32_t, std::shared_ptr<const std::vector<uint64_t>>>
+      allowed_words_cache_;
+  mutable std::mutex literal_cache_mutex_;
+  mutable LiteralNodeCache literal_cache_;
   rime::hash_set<std::string> valid_pinyins_;
   rime::hash_set<int> custom_disabled_blocks_;
   bool loaded_ = false;
