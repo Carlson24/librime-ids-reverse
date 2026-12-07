@@ -101,6 +101,28 @@ function M.boost_exact_order(score, block)
   return score
 end
 
+M.EXACT_ALT_PENALTY = 6000000
+M.EXACT_ALT_STRUCTURE_BONUS = 1000000
+M.EXACT_ALT_ORDER_BONUS = 2000000
+
+--- 为兼容拆法精确结构命中施加加权（严格低于同分区主拆法精确层）。
+function M.boost_alt_exact_structure(score, block)
+  local floor = M.EXACT_BASE + M.exact_block_bonus(block)
+              - M.EXACT_ALT_PENALTY + M.EXACT_ALT_STRUCTURE_BONUS
+  score = score + M.EXACT_ALT_STRUCTURE_BONUS
+  if score < floor then score = floor end
+  return score
+end
+
+--- 为兼容拆法精确顺序命中施加更高加权（严格低于同分区主拆法精确层）。
+function M.boost_alt_exact_order(score, block)
+  local floor = M.EXACT_BASE + M.exact_block_bonus(block)
+              - M.EXACT_ALT_PENALTY + M.EXACT_ALT_ORDER_BONUS
+  score = score + M.EXACT_ALT_ORDER_BONUS
+  if score < floor then score = floor end
+  return score
+end
+
 -- ids_data.bin hot.block 对应的 Unicode 汉字分区名称。
 M.BLOCK_NAMES = {
   [0] = "基本", [1] = "扩A", [2] = "扩B", [3] = "扩C", [4] = "扩D",

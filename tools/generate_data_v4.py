@@ -1312,7 +1312,55 @@ def main():
     for cp in chars:
         atoms_by_cp[cp] = atom_decomp_top(cp)
 
-    # ---- token vocabulary（包含预计算叶子/原子用到的全部字形）----
+    def atom_decomp_leaves(raw_leaves):
+        cache = {}
+
+        def rec(c, depth):
+            if c in cache:
+                return cache[c]
+            if depth > 2 or c in ATOMIC_COMPONENTS:
+                r = [c]
+                cache[c] = r
+                return r
+            lv = top_leaves_canon(c)
+            if len(lv) <= 1:
+                r = [c]
+                cache[c] = r
+                return r
+            out = []
+            for leaf in lv:
+                if leaf == c:
+                    out.append(leaf)
+                else:
+                    out.extend(rec(leaf, depth + 1))
+            cache[c] = out
+            return out
+
+        out = []
+        for leaf in raw_leaves:
+            out.extend(rec(C2of(leaf), 0))
+        return out
+
+    alt_trees_by_cp = {}
+    for cp in chars:
+        ch_str = chr(cp)
+        seen_alt = {tuple(leaves_canon[cp])}
+        alts = []
+        for alt_raw in char_all_trees.get(ch_str, []):
+            alt_clean = [c for c in alt_raw if c not in idc and c != ch_str and is_valid_comp(c)]
+            if not alt_clean:
+                continue
+            canon_seq = tuple(C2of(c) for c in alt_clean)
+            if canon_seq in seen_alt:
+                continue
+            seen_alt.add(canon_seq)
+            alt_atoms = atom_decomp_leaves(alt_clean)
+            if alt_atoms:
+                alts.append((alt_clean, alt_atoms))
+        if alts:
+            alt_trees_by_cp[cp] = alts
+
+    # ---- token vocabulary（包含预计算叶子/原子/备用树用到的全部字形）----
     token_set = set()
     for k in sorted_inverted.keys():
         token_set.add(k.split('*')[0])
@@ -1327,6 +1375,9 @@ def main():
     for cp in chars:
         token_set.update(leaves_orig[cp])
         token_set.update(atoms_by_cp[cp])
+        for alt_clean, alt_atoms in alt_trees_by_cp.get(cp, ()):
+            token_set.update(alt_clean)
+            token_set.update(alt_atoms)
     for s in list(token_set):
         token_set.add(C2of(s))
     tokens = sorted(token_set)
@@ -1452,19 +1503,52 @@ def main():
     for t in atomic_ids:
         AS += struct.pack('<H', t)
 
-    # ---- LEAF_STRUCT: 顶层叶子多重集 -> 字 id ----
+    # ---- LEAF_STRUCT: 主拆 + 兼容备用拆法的顶层叶子多重集 -> 字 id ----
     leaf_struct_records = []
+    seen_ls = set()
     for i, cp in enumerate(chars):
-        toks = sorted(tok_id[c] for c in leaves_canon[cp])
+        toks = tuple(sorted(tok_id[c] for c in leaves_canon[cp]))
+        seen_ls.add((toks, i))
         leaf_struct_records.append((leaf_struct_hash(toks), i))
+        for alt_clean, _ in alt_trees_by_cp.get(cp, ()):
+            atoks = tuple(sorted(tok_id[C2of(c)] for c in alt_clean))
+            if (atoks, i) not in seen_ls:
+                seen_ls.add((atoks, i))
+                leaf_struct_records.append((leaf_struct_hash(atoks), i))
     leaf_struct_records.sort()
-    assert len(leaf_struct_records) == N
+    assert len(leaf_struct_records) >= N
     LS = bytearray()
     LS += struct.pack('<I', len(leaf_struct_records))
     for h, cid in leaf_struct_records:
         LS += struct.pack('<II', h, cid)
     print(f"LEAF_STRUCT: {len(leaf_struct_records)} records, "
           f"{len({h for h, _ in leaf_struct_records})} unique hashes.")
+
+    # ---- ALT_OFF / ALT_DATA (兼容备用拆法) ----
+    ALT_MASK_WORDS = [0] * ((N + 31) // 32)
+    ALT_OFFSETS = []
+    ALT_DATA = bytearray()
+    alt_tree_total = 0
+    for i, cp in enumerate(chars):
+        alts = alt_trees_by_cp.get(cp)
+        if not alts:
+            continue
+        ALT_MASK_WORDS[i >> 5] |= 1 << (i & 31)
+        ALT_OFFSETS.append(len(ALT_DATA))
+        ALT_DATA += struct.pack('<H', len(alts))
+        alt_tree_total += len(alts)
+        for alt_clean, alt_atoms in alts:
+            ALT_DATA += struct.pack('<H', len(alt_clean))
+            for c in alt_clean:
+                ALT_DATA += struct.pack('<H', tok_id[c])
+            ALT_DATA += struct.pack('<H', len(alt_atoms))
+            for c in alt_atoms:
+                ALT_DATA += struct.pack('<H', tok_id[c])
+    ALT_OFF_BLOB = (
+        b''.join(struct.pack('<I', w) for w in ALT_MASK_WORDS)
+        + b''.join(struct.pack('<I', o) for o in ALT_OFFSETS)
+    )
+    print(f"ALT_TREES: {len(alt_trees_by_cp)} chars, {alt_tree_total} compat trees.")
 
     filt = [0] * 8192
     blo = [0xFFFFFFFF] * 4096
@@ -1580,6 +1664,7 @@ def main():
         (10, bytes(TB)), (17, CANON), (18, bytes(AS)), (11, bytes(PB)),
         (20, bytes(PC)),
         (6, bytes(LEAVES)), (7, bytes(ATOMS)), (19, bytes(LS)), (21, LEAF_IDX),
+        (22, ALT_OFF_BLOB), (23, bytes(ALT_DATA)),
         (14, bytes(POST)),
         (4, bytes(COLD_IDX)), (9, bytes(COLD)),
         (15, VAR_OFF_BLOB),

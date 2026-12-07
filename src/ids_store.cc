@@ -189,6 +189,10 @@ bool IdsStore::Parse() {
   uint64_t leaf_struct_len = 0;
   const uint8_t* leaf_idx_sec = nullptr;
   uint64_t leaf_idx_len = 0;
+  const uint8_t* alt_off_sec = nullptr;
+  uint64_t alt_off_len = 0;
+  const uint8_t* alt_data_sec = nullptr;
+  uint64_t alt_data_len = 0;
   uint64_t var_off_len = 0;
 
   for (uint32_t i = 0; i < nsec; ++i) {
@@ -265,6 +269,14 @@ bool IdsStore::Parse() {
         leaf_idx_sec = p;
         leaf_idx_len = len;
         break;
+      case kSecAltOff:
+        alt_off_sec = p;
+        alt_off_len = len;
+        break;
+      case kSecAltData:
+        alt_data_sec = p;
+        alt_data_len = len;
+        break;
       default:
         break;
     }
@@ -289,12 +301,26 @@ bool IdsStore::Parse() {
   leaf_struct_count_ = Rd32(leaf_struct_sec);
   if (4 + static_cast<uint64_t>(leaf_struct_count_) * 8 > leaf_struct_len)
     return false;
-  if (leaf_struct_count_ != num_chars_)
+  if (leaf_struct_count_ < num_chars_)
     return false;
   if (leaf_idx_sec && leaf_idx_len == 8192ULL * 8ULL + 4096ULL * 8ULL) {
     leaf_idx_filt_ = reinterpret_cast<const uint64_t*>(leaf_idx_sec);
     leaf_idx_blo_ = reinterpret_cast<const uint32_t*>(leaf_idx_sec + 8192 * 8);
     leaf_idx_bhi_ = leaf_idx_blo_ + 4096;
+  }
+  if (alt_off_sec && alt_data_sec && alt_data_len > 0) {
+    alt_mask_words_ = (num_chars_ + 31) / 32;
+    if (alt_off_len >= static_cast<uint64_t>(alt_mask_words_) * 4) {
+      alt_mask_ = reinterpret_cast<const uint32_t*>(alt_off_sec);
+      alt_off_ = alt_mask_ + alt_mask_words_;
+      alt_data_ = alt_data_sec;
+      alt_prefix_.assign(alt_mask_words_ + 1, 0);
+      uint32_t sum = 0;
+      for (uint32_t wi = 0; wi < alt_mask_words_; ++wi) {
+        sum += Popcount32(alt_mask_[wi]);
+        alt_prefix_[wi + 1] = sum;
+      }
+    }
   }
 
   // TOKENS：直接把 string_view 指向 mmap 区域，零堆字符串分配。
@@ -465,8 +491,9 @@ void IdsStore::LookupSortedLeafStructure(
     const uint16_t* want,
     size_t want_n,
     std::vector<uint32_t>* out,
-    std::vector<uint16_t>* got_buf) const {
-  if (want_n == 0 || !leaf_struct_ || leaf_struct_count_ == 0)
+    std::vector<uint16_t>* got_buf,
+    std::vector<uint32_t>* alt_out) const {
+  if (want_n == 0 || !leaf_struct_ || leaf_struct_count_ == 0 || !out)
     return;
   uint32_t hash = LeafStructHash(want, want_n);
   uint32_t lo = 0;
@@ -490,6 +517,18 @@ void IdsStore::LookupSortedLeafStructure(
       hi = mid;
   }
 
+  auto matches_sorted = [&](const uint16_t* tokens, uint16_t n) {
+    if (n != want_n)
+      return false;
+    got_buf->clear();
+    got_buf->reserve(n);
+    for (uint16_t j = 0; j < n; ++j)
+      got_buf->push_back(CanonToken(tokens[j]));
+    std::sort(got_buf->begin(), got_buf->end());
+    return got_buf->size() == want_n &&
+           std::equal(got_buf->begin(), got_buf->end(), want);
+  };
+
   for (uint32_t i = lo; i < leaf_struct_count_; ++i) {
     if (LeafStructHashAt(i) != hash)
       break;
@@ -497,16 +536,22 @@ void IdsStore::LookupSortedLeafStructure(
     const uint16_t* leaves = nullptr;
     uint16_t n = 0;
     Leaves(id, &leaves, &n);
-    if (n != want_n)
-      continue;
-    got_buf->clear();
-    got_buf->reserve(n);
-    for (uint16_t j = 0; j < n; ++j)
-      got_buf->push_back(CanonToken(leaves[j]));
-    std::sort(got_buf->begin(), got_buf->end());
-    if (got_buf->size() == want_n &&
-        std::equal(got_buf->begin(), got_buf->end(), want)) {
+    if (matches_sorted(leaves, n)) {
       out->push_back(id);
+      continue;
+    }
+    if (HasAltTrees(id)) {
+      bool alt_hit = false;
+      ForEachAltTree(id, [&](const uint16_t* alt_leaves, uint16_t alt_n,
+                             const uint16_t*, uint16_t) {
+        if (matches_sorted(alt_leaves, alt_n)) {
+          alt_hit = true;
+          return false;
+        }
+        return true;
+      });
+      if (alt_hit)
+        (alt_out ? alt_out : out)->push_back(id);
     }
   }
 }
@@ -525,6 +570,23 @@ std::vector<uint32_t> IdsStore::LookupLeafStructure(
   std::vector<uint16_t> got_buf;
   LookupSortedLeafStructure(want.data(), want.size(), &out, &got_buf);
   return out;
+}
+
+void IdsStore::LookupLeafStructureSplit(
+    const std::vector<uint16_t>& tokens,
+    std::vector<uint32_t>* primary_out,
+    std::vector<uint32_t>* alt_out) const {
+  if (!primary_out || tokens.empty() || !leaf_struct_ ||
+      leaf_struct_count_ == 0)
+    return;
+  std::vector<uint16_t> want;
+  want.reserve(tokens.size());
+  for (uint16_t t : tokens)
+    want.push_back(CanonToken(t));
+  std::sort(want.begin(), want.end());
+  std::vector<uint16_t> got_buf;
+  LookupSortedLeafStructure(want.data(), want.size(), primary_out, &got_buf,
+                            alt_out);
 }
 
 bool IdsStore::SmallContains(const KeyEntry& e, uint32_t id) const {

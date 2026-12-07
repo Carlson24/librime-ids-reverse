@@ -54,6 +54,8 @@ enum SectionType {
   kSecLeafStruct = 19,
   kSecPyChar = 20,
   kSecLeafIdx = 21,
+  kSecAltOff = 22,
+  kSecAltData = 23,
 };
 
 constexpr uint16_t kFlagIdSortedByFreq = 1;
@@ -89,6 +91,25 @@ constexpr int64_t kExactOrderFloor = 104000000;
 inline int64_t BoostExactOrderScore(int64_t score, int block = 2) {
   int64_t floor = kExactBase + ExactBlockBonus(block) + kExactOrderBonus;
   score += kExactOrderBonus;
+  return score < floor ? floor : score;
+}
+
+// 兼容拆法（ALT_TREES）精确匹配分数档位：严格低于同分区主拆法，但高于次一分区与超集。
+constexpr int64_t kExactAltPenalty = 6000000;
+constexpr int64_t kExactAltStructureBonus = 1000000;
+constexpr int64_t kExactAltOrderBonus = 2000000;
+
+inline int64_t BoostAltExactStructureScore(int64_t score, int block = 2) {
+  int64_t floor = kExactBase + ExactBlockBonus(block) - kExactAltPenalty +
+                  kExactAltStructureBonus;
+  score += kExactAltStructureBonus;
+  return score < floor ? floor : score;
+}
+
+inline int64_t BoostAltExactOrderScore(int64_t score, int block = 2) {
+  int64_t floor = kExactBase + ExactBlockBonus(block) - kExactAltPenalty +
+                  kExactAltOrderBonus;
+  score += kExactAltOrderBonus;
   return score < floor ? floor : score;
 }
 
@@ -247,11 +268,49 @@ class IdsStore {
   // 查询顶层叶子多重集：内部完成 canonical 化、排序、hash 查找和 LEAVES 校验。
   std::vector<uint32_t> LookupLeafStructure(
       const std::vector<uint16_t>& tokens) const;
+  void LookupLeafStructureSplit(const std::vector<uint16_t>& tokens,
+                                std::vector<uint32_t>* primary_out,
+                                std::vector<uint32_t>* alt_out) const;
   // 已归一化且升序排列的 tokens[0..n-1] 直查接口，零分配。
-  void LookupSortedLeafStructure(const uint16_t* want,
-                                 size_t n,
-                                 std::vector<uint32_t>* out,
-                                 std::vector<uint16_t>* got_buf) const;
+  void LookupSortedLeafStructure(
+      const uint16_t* want,
+      size_t n,
+      std::vector<uint32_t>* out,
+      std::vector<uint16_t>* got_buf,
+      std::vector<uint32_t>* alt_out = nullptr) const;
+
+  bool HasAltTrees(uint32_t id) const {
+    if (id >= num_chars_ || !alt_mask_ || !alt_data_)
+      return false;
+    return (alt_mask_[id >> 5] >> (id & 31)) & 1u;
+  }
+
+  // 遍历汉字 id 的所有兼容拆法树；callback 返回 false 时提前停止。
+  template <class Fn>
+  void ForEachAltTree(uint32_t id, Fn&& fn) const {
+    if (!HasAltTrees(id))
+      return;
+    uint32_t word = id >> 5;
+    uint32_t bit = id & 31;
+    uint32_t rank = alt_prefix_[word];
+    if (bit > 0)
+      rank += Popcount32(alt_mask_[word] & ((1u << bit) - 1u));
+    const uint8_t* p = alt_data_ + alt_off_[rank];
+    uint16_t cnt = Rd16(p);
+    p += 2;
+    for (uint16_t i = 0; i < cnt; ++i) {
+      uint16_t ln = Rd16(p);
+      p += 2;
+      const uint16_t* alt_leaves = reinterpret_cast<const uint16_t*>(p);
+      p += static_cast<size_t>(ln) * 2;
+      uint16_t an = Rd16(p);
+      p += 2;
+      const uint16_t* alt_atoms = reinterpret_cast<const uint16_t*>(p);
+      p += static_cast<size_t>(an) * 2;
+      if (!fn(alt_leaves, ln, alt_atoms, an))
+        return;
+    }
+  }
 
   // 供 translator 直接解码 COLD：返回 py/ids 长度与指针。
   void Cold(uint32_t id,
@@ -457,6 +516,11 @@ class IdsStore {
   const uint64_t* leaf_idx_filt_ = nullptr;
   const uint32_t* leaf_idx_blo_ = nullptr;
   const uint32_t* leaf_idx_bhi_ = nullptr;
+  const uint32_t* alt_mask_ = nullptr;
+  uint32_t alt_mask_words_ = 0;
+  std::vector<uint32_t> alt_prefix_;
+  const uint32_t* alt_off_ = nullptr;
+  const uint8_t* alt_data_ = nullptr;
 
   const uint8_t* pychar_sec_ = nullptr;
   uint64_t pychar_len_ = 0;

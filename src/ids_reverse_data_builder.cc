@@ -492,6 +492,8 @@ class Builder {
   std::string ResolveUnified(uint32_t cp) const;
   const std::vector<std::string>& TopLeavesCanon(const std::string& c);
   std::vector<std::string> AtomDecompTop(uint32_t cp);
+  std::vector<std::string> AtomDecompLeaves(
+      const std::vector<std::string>& raw_leaves);
 
   const IdsDataBuildOptions& options_;
   const std::map<std::string, PinyinEntry>& pinyin_;
@@ -524,6 +526,11 @@ class Builder {
   std::unordered_map<uint32_t, std::vector<std::string>> leaves_orig_;
   std::unordered_map<uint32_t, std::vector<std::string>> leaves_canon_;
   std::unordered_map<uint32_t, std::vector<std::string>> atoms_by_cp_;
+  struct AltTreeRaw {
+    std::vector<std::string> leaves;
+    std::vector<std::string> atoms;
+  };
+  std::unordered_map<uint32_t, std::vector<AltTreeRaw>> alt_trees_by_cp_;
 
   std::vector<std::string> tokens_;
   std::unordered_map<std::string, uint16_t> tok_id_;
@@ -544,6 +551,8 @@ class Builder {
   std::vector<uint8_t> atomic_set_;
   std::vector<uint8_t> leaf_struct_;
   std::vector<uint8_t> leaf_idx_;
+  std::vector<uint8_t> alt_off_blob_;
+  std::vector<uint8_t> alt_blob_;
   std::vector<uint8_t> py_blob_;
   std::vector<uint8_t> py_char_blob_;
   std::vector<uint8_t> key_rec_;
@@ -749,6 +758,46 @@ std::vector<std::string> Builder::AtomDecompTop(uint32_t cp) {
     return out;
   };
   return rec(Canon(CpToUtf8(cp)), 0);
+}
+
+std::vector<std::string> Builder::AtomDecompLeaves(
+    const std::vector<std::string>& raw_leaves) {
+  std::map<std::string, std::vector<std::string>> cache;
+  const auto& atomic = AtomicComponents();
+  std::function<std::vector<std::string>(const std::string&, int)> rec =
+      [&](const std::string& c, int depth) -> std::vector<std::string> {
+    auto hit = cache.find(c);
+    if (hit != cache.end())
+      return hit->second;
+    if (depth > 2 || atomic.count(c)) {
+      std::vector<std::string> r = {c};
+      cache[c] = r;
+      return r;
+    }
+    const auto& lv = TopLeavesCanon(c);
+    if (lv.size() <= 1) {
+      std::vector<std::string> r = {c};
+      cache[c] = r;
+      return r;
+    }
+    std::vector<std::string> out;
+    for (const auto& leaf : lv) {
+      if (leaf == c) {
+        out.push_back(leaf);
+      } else {
+        auto sub = rec(leaf, depth + 1);
+        out.insert(out.end(), sub.begin(), sub.end());
+      }
+    }
+    cache[c] = out;
+    return out;
+  };
+  std::vector<std::string> out;
+  for (const auto& leaf : raw_leaves) {
+    auto sub = rec(Canon(leaf), 0);
+    out.insert(out.end(), sub.begin(), sub.end());
+  }
+  return out;
 }
 
 std::set<std::string> Builder::CharReadings(const std::string& ch,
@@ -1377,9 +1426,36 @@ void Builder::BuildLeavesAndAtoms() {
     leaves_orig_[cp] = raw;
     leaves_canon_[cp] = canon;
   }
-  // 与 Python 一致：先为所有字建立 leaves_canon，再计算原子分解。
+  // 与 Python 一致：先为所有字建立 leaves_canon，再计算原子分解与备用树。
   for (uint32_t cp : chars_)
     atoms_by_cp_[cp] = AtomDecompTop(cp);
+
+  for (uint32_t cp : chars_) {
+    std::string ch = CpToUtf8(cp);
+    auto alt_it = char_all_trees_.find(ch);
+    if (alt_it == char_all_trees_.end())
+      continue;
+    std::set<std::vector<std::string>> seen_alt;
+    seen_alt.insert(leaves_canon_[cp]);
+    std::vector<AltTreeRaw> alts;
+    for (const auto& alt_raw : alt_it->second) {
+      std::vector<std::string> alt_clean;
+      std::vector<std::string> alt_canon;
+      for (const auto& c : alt_raw) {
+        if (!IsIdsOperator(FirstCp(c)) && IsValidComp(c) && c != ch) {
+          alt_clean.push_back(c);
+          alt_canon.push_back(Canon(c));
+        }
+      }
+      if (alt_clean.empty() || !seen_alt.insert(std::move(alt_canon)).second)
+        continue;
+      std::vector<std::string> alt_atoms = AtomDecompLeaves(alt_clean);
+      if (!alt_atoms.empty())
+        alts.push_back({std::move(alt_clean), std::move(alt_atoms)});
+    }
+    if (!alts.empty())
+      alt_trees_by_cp_[cp] = std::move(alts);
+  }
 }
 
 void Builder::BuildTokens() {
@@ -1409,6 +1485,15 @@ void Builder::BuildTokens() {
       token_set.insert(c);
     for (const auto& c : atoms_by_cp_[cp])
       token_set.insert(c);
+    auto ait = alt_trees_by_cp_.find(cp);
+    if (ait != alt_trees_by_cp_.end()) {
+      for (const auto& alt : ait->second) {
+        for (const auto& c : alt.leaves)
+          token_set.insert(c);
+        for (const auto& c : alt.atoms)
+          token_set.insert(c);
+      }
+    }
   }
   std::unordered_set<std::string> with_canon;
   with_canon.reserve(token_set.size() * 2);
@@ -1692,15 +1777,32 @@ bool Builder::WriteBinary() {
 
   leaf_struct_.clear();
   std::vector<std::pair<uint32_t, uint32_t>> leaf_records;
-  leaf_records.reserve(n);
+  leaf_records.reserve(static_cast<size_t>(n) + n / 5);
+  std::set<std::vector<uint16_t>> seen_ls;
   for (uint32_t i = 0; i < n; ++i) {
     uint32_t cp = chars_[i];
+    seen_ls.clear();
     std::vector<uint16_t> toks;
     toks.reserve(leaves_canon_[cp].size());
     for (const auto& c : leaves_canon_[cp])
       toks.push_back(tok_id_[c]);
     std::sort(toks.begin(), toks.end());
+    seen_ls.insert(toks);
     leaf_records.emplace_back(LeafStructHash(toks.data(), toks.size()), i);
+    auto ait = alt_trees_by_cp_.find(cp);
+    if (ait != alt_trees_by_cp_.end()) {
+      for (const auto& alt : ait->second) {
+        std::vector<uint16_t> atoks;
+        atoks.reserve(alt.leaves.size());
+        for (const auto& c : alt.leaves)
+          atoks.push_back(tok_id_[Canon(c)]);
+        std::sort(atoks.begin(), atoks.end());
+        if (seen_ls.insert(atoks).second) {
+          leaf_records.emplace_back(LeafStructHash(atoks.data(), atoks.size()),
+                                    i);
+        }
+      }
+    }
   }
   std::sort(leaf_records.begin(), leaf_records.end());
   AppendU32(&leaf_struct_, static_cast<uint32_t>(leaf_records.size()));
@@ -1708,6 +1810,32 @@ bool Builder::WriteBinary() {
     AppendU32(&leaf_struct_, rec.first);
     AppendU32(&leaf_struct_, rec.second);
   }
+
+  std::vector<uint32_t> alt_mask((n + 31) / 32, 0);
+  std::vector<uint32_t> alt_offsets;
+  alt_blob_.clear();
+  alt_off_blob_.clear();
+  for (uint32_t i = 0; i < n; ++i) {
+    uint32_t cp = chars_[i];
+    auto ait = alt_trees_by_cp_.find(cp);
+    if (ait == alt_trees_by_cp_.end() || ait->second.empty())
+      continue;
+    alt_mask[i >> 5] |= 1u << (i & 31);
+    alt_offsets.push_back(static_cast<uint32_t>(alt_blob_.size()));
+    AppendU16(&alt_blob_, static_cast<uint16_t>(ait->second.size()));
+    for (const auto& alt : ait->second) {
+      AppendU16(&alt_blob_, static_cast<uint16_t>(alt.leaves.size()));
+      for (const auto& c : alt.leaves)
+        AppendU16(&alt_blob_, tok_id_[c]);
+      AppendU16(&alt_blob_, static_cast<uint16_t>(alt.atoms.size()));
+      for (const auto& c : alt.atoms)
+        AppendU16(&alt_blob_, tok_id_[c]);
+    }
+  }
+  for (uint32_t w : alt_mask)
+    AppendU32(&alt_off_blob_, w);
+  for (uint32_t off : alt_offsets)
+    AppendU32(&alt_off_blob_, off);
 
   std::vector<uint64_t> leaf_filt(8192, 0);
   std::vector<uint32_t> leaf_blo(4096, 0xFFFFFFFFu);
@@ -1879,7 +2007,7 @@ bool Builder::WriteBinary() {
       {13, &key_rec_},      {10, &tokens_blob_}, {17, &tok_canon_},
       {18, &atomic_set_},   {11, &py_blob_},     {20, &py_char_blob_},
       {6, &leaves_},        {7, &atoms_},        {19, &leaf_struct_},
-      {21, &leaf_idx_},
+      {21, &leaf_idx_},     {22, &alt_off_blob_}, {23, &alt_blob_},
       {14, &post_},         {4, &cold_idx_},     {9, &cold_},
       {15, &var_off_blob_}, {16, &var_blob_},    {2, &id2cp_},
   };

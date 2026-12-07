@@ -19,6 +19,9 @@ local function create_search_module(text, store_mod)
   local canon = text.canon
   local boost_exact_structure = text.boost_exact_structure
   local boost_exact_order = text.boost_exact_order
+  local EXACT_ALT_PENALTY = text.EXACT_ALT_PENALTY
+  local boost_alt_exact_structure = text.boost_alt_exact_structure
+  local boost_alt_exact_order = text.boost_alt_exact_order
   local ctz64 = store_mod.ctz64
 
   -- 不可再拆分的原子部件白名单（用于部件减法 `-` 与字符串回退分解时的深度截止）。
@@ -997,7 +1000,8 @@ local function create_search_module(text, store_mod)
 
   --- 统一排序骨架：对前 limit 个候选打分、叠加精确结构/顺序奖励与原字形偏好后重排。
   local function rank_with_scorer(store, cands, raw, normalized, exact_ids,
-                                  ordered_exact_ids, score_limit, score_fn)
+                                  ordered_exact_ids, score_limit, score_fn,
+                                  alt_exact_ids, alt_ordered_exact_ids)
     local limit = math.min(#cands, score_limit or 800)
     local q_lit, needs_literal = build_literal_query(store, raw, normalized)
     local lit_cache = store.literal_token_cache
@@ -1009,14 +1013,24 @@ local function create_search_module(text, store_mod)
     local hb = store:ensure_hot_blob()
     local sbyte = string.byte
     local nchars = store.num_chars
+    local exact_base = text.EXACT_BASE
+    local block0_bonus = text.EXACT_BLOCK0_BONUS
+    local block1_bonus = text.EXACT_BLOCK1_BONUS
     for i = 1, limit do
       local id = cands[i]
       local blk = id < nchars and (sbyte(hb, id * 16 + 8) or 0) or 0
       local sc = score_fn(id)
+      local blk_bonus = blk == 0 and block0_bonus or (blk == 1 and block1_bonus or 0)
       if ordered_exact_ids and ordered_exact_ids[id] then
         sc = boost_exact_order(sc, blk)
       elseif exact_ids and exact_ids[id] then
         sc = boost_exact_structure(sc, blk)
+      elseif sc < exact_base + blk_bonus
+             and alt_ordered_exact_ids and alt_ordered_exact_ids[id] then
+        sc = boost_alt_exact_order(sc, blk)
+      elseif sc < exact_base + blk_bonus
+             and alt_exact_ids and alt_exact_ids[id] then
+        sc = boost_alt_exact_structure(sc, blk)
       end
       if lits then
         local h = literal_hits(store, id, q_lit, lit_cache, hit_buf)
@@ -1065,9 +1079,7 @@ local function create_search_module(text, store_mod)
     return q
   end
 
-  local function score_hybrid_tokens(store, id, q)
-    local leaves = store:leaves(id)
-    local atoms = store:atomics(id)
+  local function eval_hybrid_token_pair(store, id, leaves, atoms, q)
     local n_atoms = #atoms
     local missing_count, matched_sum = 0, 0
     for j = 1, #q.counts do
@@ -1107,8 +1119,55 @@ local function create_search_module(text, store_mod)
     return finalize_candidate_score(store, id, missing_count, extra_count, ordered_bonus)
   end
 
+  local function score_hybrid_tokens(store, id, q, is_alt_exact)
+    local best = eval_hybrid_token_pair(store, id, store:leaves(id), store:atomics(id), q)
+    if best < 100000000 and (is_alt_exact or best < 20000000) then
+      local alts = store:alt_trees(id)
+      for i = 1, #alts do
+        local alt = alts[i]
+        local sc = eval_hybrid_token_pair(store, id, alt.leaves, alt.atoms, q)
+        if sc >= 100000000 then sc = sc - EXACT_ALT_PENALTY end
+        if sc > best then best = sc end
+      end
+    end
+    return best
+  end
+
+  local function eval_hybrid_string_pair(store, id, cand_leaves, cand_atomic_list,
+                                           norm_input, user_atomics, user_atomic_seq)
+    local cand_atomics = {}
+    for _, a in ipairs(cand_atomic_list) do add_count(cand_atomics, a) end
+    local missing_count = 0
+    for k, v in pairs(user_atomics) do
+      local avail = cand_atomics[k] or 0
+      if avail < v then missing_count = missing_count + v - avail end
+    end
+    local extra_count = 0
+    for k, v in pairs(cand_atomics) do
+      local req = user_atomics[k] or 0
+      if v > req then extra_count = extra_count + v - req end
+    end
+    local sup_str = missing_count == 0 and #norm_input >= 2
+    local ordered_bonus = sequence_order_bonus(
+      norm_input, #norm_input, cand_leaves, #cand_leaves, nil,
+      2000000, 1000000,
+      sup_str and 850000 or 0,
+      sup_str and 650000 or 0,
+      sup_str and 450000 or 0)
+    if ordered_bonus == 0 then
+      ordered_bonus = sequence_order_bonus(
+        user_atomic_seq, #user_atomic_seq, cand_atomic_list, #cand_atomic_list, nil,
+        1500000, 800000,
+        sup_str and 800000 or 0,
+        sup_str and 600000 or 0,
+        sup_str and 400000 or 0)
+    end
+    return finalize_candidate_score(store, id, missing_count, extra_count, ordered_bonus)
+  end
+
   local function rank_hybrid_strings(store, cands, normalized, raw, exact_ids,
-                                     ordered_exact_ids, score_limit)
+                                     ordered_exact_ids, score_limit,
+                                     alt_exact_ids, alt_ordered_exact_ids)
     local user_atomics, user_atomic_seq, cache, norm_input = {}, {}, {}, {}
     for _, item in ipairs(normalized) do
       local c = canon(item)
@@ -1123,54 +1182,47 @@ local function create_search_module(text, store_mod)
                             ordered_exact_ids, score_limit, function(id)
       local cp = store:cp_of_id(id)
       local ch = cp_to_utf8(cp)
-      local cand_leaves = top_leaves_by_id(store, id)
-      local cand_atomic_list = atomic_decomposition(store, ch, cache, 0)
-      local cand_atomics = {}
-      for _, a in ipairs(cand_atomic_list) do add_count(cand_atomics, a) end
-
-      local missing_count = 0
-      for k, v in pairs(user_atomics) do
-        local avail = cand_atomics[k] or 0
-        if avail < v then missing_count = missing_count + v - avail end
+      local best = eval_hybrid_string_pair(
+        store, id, top_leaves_by_id(store, id),
+        atomic_decomposition(store, ch, cache, 0),
+        norm_input, user_atomics, user_atomic_seq)
+      if best < 100000000
+         and ((alt_exact_ids and alt_exact_ids[id]) or best < 20000000) then
+        local alts = store:alt_trees(id)
+        for i = 1, #alts do
+          local alt = alts[i]
+          local al, aa = {}, {}
+          for j = 1, #alt.leaves do
+            al[j] = canon(store:token(alt.leaves[j]))
+          end
+          for j = 1, #alt.atoms do
+            aa[j] = canon(store:token(alt.atoms[j]))
+          end
+          local sc = eval_hybrid_string_pair(
+            store, id, al, aa, norm_input, user_atomics, user_atomic_seq)
+          if sc >= 100000000 then sc = sc - EXACT_ALT_PENALTY end
+          if sc > best then best = sc end
+        end
       end
-      local extra_count = 0
-      for k, v in pairs(cand_atomics) do
-        local req = user_atomics[k] or 0
-        if v > req then extra_count = extra_count + v - req end
-      end
-
-      local sup_str = missing_count == 0 and #norm_input >= 2
-      local ordered_bonus = sequence_order_bonus(
-        norm_input, #norm_input, cand_leaves, #cand_leaves, nil,
-        2000000, 1000000,
-        sup_str and 850000 or 0,
-        sup_str and 650000 or 0,
-        sup_str and 450000 or 0)
-      if ordered_bonus == 0 then
-        ordered_bonus = sequence_order_bonus(
-          user_atomic_seq, #user_atomic_seq, cand_atomic_list, #cand_atomic_list, nil,
-          1500000, 800000,
-          sup_str and 800000 or 0,
-          sup_str and 600000 or 0,
-          sup_str and 400000 or 0)
-      end
-
-      return finalize_candidate_score(store, id, missing_count, extra_count, ordered_bonus)
-    end)
+      return best
+    end, alt_exact_ids, alt_ordered_exact_ids)
   end
 
   local function rank_hybrid(store, cands, normalized, raw, exact_ids,
-                             ordered_exact_ids, score_limit)
+                             ordered_exact_ids, score_limit,
+                             alt_exact_ids, alt_ordered_exact_ids)
     if #cands <= 1 or #normalized == 0 then return cands end
     local q = build_query_atoms(store, normalized)
     if not q then
       return rank_hybrid_strings(store, cands, normalized, raw, exact_ids,
-                                 ordered_exact_ids, score_limit)
+                                 ordered_exact_ids, score_limit,
+                                 alt_exact_ids, alt_ordered_exact_ids)
     end
     return rank_with_scorer(store, cands, raw, normalized, exact_ids,
                             ordered_exact_ids, score_limit, function(id)
-      return score_hybrid_tokens(store, id, q)
-    end)
+      return score_hybrid_tokens(store, id, q,
+                                 alt_exact_ids and alt_exact_ids[id])
+    end, alt_exact_ids, alt_ordered_exact_ids)
   end
 
   -- 顶层叶子结构多音节全组合采集 ------------------------------------------
@@ -1234,17 +1286,18 @@ local function create_search_module(text, store_mod)
         tokens = expand_term_tokens(store, term, pinyin_terms, per_term_limit)
         by_term[term] = tokens
       end
-      if #tokens == 0 then return {}, {} end
+      if #tokens == 0 then return {}, {}, {}, {} end
       choices[i] = tokens
       same_prev[i] = (i > 1 and normalized[i] == normalized[i - 1])
     end
     local n_choices = #choices
-    if n_choices == 0 then return {}, {} end
+    if n_choices == 0 then return {}, {}, {}, {} end
 
     -- 预热 LEAF_STRUCT 位图过滤与分桶索引，使后续至多 4096 次探测大部分走 O(1) 剪枝。
     store:ensure_leaf_struct_index()
 
     local exact, exact_seen, ordered = {}, {}, {}
+    local alt_exact, alt_seen, alt_ordered = {}, {}, {}
     local seen_multisets = {}
     local idx = {}
     local want = {}
@@ -1277,7 +1330,8 @@ local function create_search_module(text, store_mod)
 
       if not seen_multisets[key] then
         seen_multisets[key] = true
-        store:lookup_sorted_leaf_structure(want, n_choices, exact, exact_seen, got_buf)
+        store:lookup_sorted_leaf_structure(want, n_choices, exact, exact_seen,
+                                           got_buf, alt_exact, alt_seen)
       end
 
       local pos = n_choices
@@ -1296,7 +1350,7 @@ local function create_search_module(text, store_mod)
       if done then break end
     end
 
-    if #exact > 0 then
+    if #exact > 0 or #alt_exact > 0 then
       local choice_sets = {}
       local tok_canon = store.tok_canon
       for i = 1, n_choices do
@@ -1304,33 +1358,44 @@ local function create_search_module(text, store_mod)
         for _, t in ipairs(choices[i]) do set[t] = true end
         choice_sets[i] = set
       end
+      local function leaves_match_order(leaves)
+        if #leaves ~= n_choices then return false end
+        for j = 1, n_choices do
+          local lt = leaves[j]
+          if tok_canon and tok_canon[lt] ~= nil then lt = tok_canon[lt] end
+          if not choice_sets[j][lt] then return false end
+        end
+        return true
+      end
       for _, id in ipairs(exact) do
-        local leaves = store:leaves(id)
-        if #leaves == n_choices then
-          local same_order = true
-          for j = 1, n_choices do
-            local lt = leaves[j]
-            if tok_canon and tok_canon[lt] ~= nil then lt = tok_canon[lt] end
-            if not choice_sets[j][lt] then
-              same_order = false; break
+        if leaves_match_order(store:leaves(id)) then ordered[id] = true end
+      end
+      for _, id in ipairs(alt_exact) do
+        if not exact_seen[id] then
+          local alts = store:alt_trees(id)
+          for ai = 1, #alts do
+            if leaves_match_order(alts[ai].leaves) then
+              alt_ordered[id] = true
+              break
             end
           end
-          if same_order then ordered[id] = true end
         end
       end
     end
-    return exact, ordered
+    return exact, ordered, alt_exact, alt_ordered
   end
 
   local function lookup_exact_structure(store, normalized, disabled_blocks)
     local tokens = {}
     for _, n in ipairs(normalized) do
       local t = store:resolve_term(n)
-      if t == nil then return {} end
+      if t == nil then return {}, {} end
       tokens[#tokens + 1] = t
     end
-    if #tokens == 0 then return {} end
-    return filter_blocks(store, store:lookup_leaf_structure(tokens), disabled_blocks)
+    if #tokens == 0 then return {}, {} end
+    local exact, alt_exact = store:lookup_leaf_structure_split(tokens)
+    return filter_blocks(store, exact, disabled_blocks),
+           filter_blocks(store, alt_exact, disabled_blocks)
   end
 
   -- I 模式拼音→部件双重表示排序 (LEAVES / ATOMS 取高分) ---------------------
@@ -1589,8 +1654,8 @@ local function create_search_module(text, store_mod)
 
   -- 复用调用方传入的 scratch 缓冲表；使用 by_a1 倒排筛选 + 小规模回溯求最优多音节匹配。
   local function score_pinyin_candidate(store, id, alternatives, top, scratch, tok_canon,
-                                        abort_if_missing)
-    local src = top and store:leaves(id) or store:atomics(id)
+                                        abort_if_missing, override_src)
+    local src = override_src or (top and store:leaves(id) or store:atomics(id))
     local rep = scratch.rep
     local rep_n = #src
     if rep_n > 0 then
@@ -1603,7 +1668,7 @@ local function create_search_module(text, store_mod)
       else
         for i = 1, rep_n do rep[i] = src[i] end
       end
-    else
+    elseif not override_src then
       local ct = store:hot_char_token(id)
       if ct ~= NO_TOKEN then
         rep_n = 1
@@ -1811,12 +1876,14 @@ local function create_search_module(text, store_mod)
 
   local function rank_hybrid_pinyin(store, cands, normalized, raw, codec,
                                     exact_ids, ordered_exact_ids, score_limit,
-                                    prune_cap)
+                                    prune_cap, alt_exact_ids,
+                                    alt_ordered_exact_ids)
     if #cands <= 1 or #normalized == 0 then return cands end
     local alternatives = build_pinyin_alternatives(store, normalized, codec)
     if not alternatives then
       return rank_hybrid(store, cands, normalized, raw, exact_ids,
-                         ordered_exact_ids, score_limit)
+                         ordered_exact_ids, score_limit,
+                         alt_exact_ids, alt_ordered_exact_ids)
     end
     local scratch = {
       rep = {},
@@ -1837,7 +1904,7 @@ local function create_search_module(text, store_mod)
     }
     local tok_canon = store.tok_canon
     local allow_miss_prune = #normalized >= 2
-    local zero_miss_cap = prune_cap or 60
+    local zero_miss_cap = (prune_cap and prune_cap < 60) and prune_cap or 60
     local zero_miss_count = 0
     return rank_with_scorer(store, cands, raw, normalized, exact_ids,
                             ordered_exact_ids, score_limit, function(id)
@@ -1851,11 +1918,39 @@ local function create_search_module(text, store_mod)
       if top_score == nil then sc = atom_score
       elseif atom_score == nil then sc = top_score
       else sc = top_score > atom_score and top_score or atom_score end
+      local blk_bonus = store:hot_block(id)
+      blk_bonus = blk_bonus == 0 and 30000000 or (blk_bonus == 1 and 15000000 or 0)
+      local primary_exact = sc ~= nil and sc >= 100000000 + blk_bonus
+      if not primary_exact
+         and ((alt_exact_ids and alt_exact_ids[id])
+              or sc == nil or sc < 20000000) then
+        local alts = store:alt_trees(id)
+        for i = 1, #alts do
+          local alt = alts[i]
+          local at = score_pinyin_candidate(store, id, alternatives, true,
+                                            scratch, tok_canon, prune_miss,
+                                            alt.leaves)
+          local alt_atom_prune = prune_miss or (at ~= nil and at >= 20000000)
+          local aa = score_pinyin_candidate(store, id, alternatives, false,
+                                            scratch, tok_canon, alt_atom_prune,
+                                            alt.atoms)
+          local asc
+          if at == nil then asc = aa
+          elseif aa == nil then asc = at
+          else asc = at > aa and at or aa end
+          if asc ~= nil then
+            if asc >= 100000000 + blk_bonus then
+              asc = asc - EXACT_ALT_PENALTY
+            end
+            if sc == nil or asc > sc then sc = asc end
+          end
+        end
+      end
       if sc and sc >= 20000000 then
         zero_miss_count = zero_miss_count + 1
       end
       return sc or -math.huge
-    end)
+    end, alt_exact_ids, alt_ordered_exact_ids)
   end
 
   local function collect_component_front(store, normalized, disabled_blocks)
@@ -2042,34 +2137,57 @@ local function create_search_module(text, store_mod)
       end
     end
 
-    local exact, ordered_exact
+    local exact, ordered_exact, alt_exact, alt_ordered_exact
     if pinyin_terms then
-      exact, ordered_exact = collect_exact_structures(store, normalized, true)
+      exact, ordered_exact, alt_exact, alt_ordered_exact =
+          collect_exact_structures(store, normalized, true)
       exact = filter_blocks(store, exact, disabled_blocks)
+      alt_exact = filter_blocks(store, alt_exact, disabled_blocks)
     else
-      exact = lookup_exact_structure(store, normalized, disabled_blocks)
+      exact, alt_exact = lookup_exact_structure(store, normalized, disabled_blocks)
     end
     exact = remove_excluded(store, exclude_entries, exact)
-    local exact_set
-    cands, exact_set = merge_exact_first(exact, cands)
+    alt_exact = remove_excluded(store, exclude_entries, alt_exact)
+    local all_exact = {}
+    for i = 1, #exact do all_exact[i] = exact[i] end
+    for i = 1, #alt_exact do all_exact[#all_exact + 1] = alt_exact[i] end
+    local exact_set = {}
+    for _, id in ipairs(exact) do exact_set[id] = true end
+    local alt_exact_set = {}
+    for _, id in ipairs(alt_exact) do
+      if not exact_set[id] then alt_exact_set[id] = true end
+    end
+    cands = merge_exact_first(all_exact, cands)
     if ordered_exact then
       for id in pairs(ordered_exact) do
         if not exact_set[id] then ordered_exact[id] = nil end
       end
     end
+    if alt_ordered_exact then
+      for id in pairs(alt_ordered_exact) do
+        if not alt_exact_set[id] then alt_ordered_exact[id] = nil end
+      end
+    end
     local exact_count = 0
     for _ in pairs(exact_set) do exact_count = exact_count + 1 end
-    local score_limit = exact_count > 0 and math.min(#cands, 600 + exact_count) or 600
+    local alt_exact_count = 0
+    for _ in pairs(alt_exact_set) do alt_exact_count = alt_exact_count + 1 end
+    local total_exact = exact_count + alt_exact_count
+    local score_limit = total_exact > 0 and math.min(#cands, 600 + total_exact) or 600
     local ordered_arg = (ordered_exact and next(ordered_exact) ~= nil) and ordered_exact or nil
+    local alt_arg = alt_exact_count > 0 and alt_exact_set or nil
+    local alt_ordered_arg = (alt_ordered_exact and next(alt_ordered_exact) ~= nil)
+        and alt_ordered_exact or nil
 
     if pinyin_terms then
       cands = rank_hybrid_pinyin(store, cands, normalized, leaves, codec,
                                  exact_count > 0 and exact_set or nil,
-                                 ordered_arg, score_limit, max_results)
+                                 ordered_arg, score_limit, max_results,
+                                 alt_arg, alt_ordered_arg)
     else
       cands = rank_hybrid(store, cands, normalized, leaves,
                           exact_count > 0 and exact_set or nil, ordered_arg,
-                          score_limit)
+                          score_limit, alt_arg, alt_ordered_arg)
     end
 
     if pinyin_terms then

@@ -462,4 +462,34 @@ local excl_set = {}
 for _, id in ipairs(excl_hit) do excl_set[utf8.char(store:cp_of_id(id))] = true end
 ok(not excl_set["啉"], "提前截断路径与排除操作符(!)一致")
 
+-- 方案 A 兼容拆法（ALT_TREES）与 150 候选上限回归测试
+ok(I.load_config({}).max_results == 150, "Lua 默认 max_results 为 150")
+ok(#(store:alt_trees(store:id_of_cp(utf8.codepoint("束")))) >= 1,
+   "束 存在 ALT_TREES 兼容拆法")
+
+local mukz_150 = I.search_components(store, "mukz", 150, flypy, nil)
+local pos_xing = index_of(mukz_150, "杏")
+local pos_dai = index_of(mukz_150, "呆")
+local pos_shu = index_of(mukz_150, "束")
+local pos_exta = index_of(mukz_150, "㕲")
+ok(pos_shu ~= nil and pos_xing ~= nil and pos_dai ~= nil
+   and pos_xing < pos_shu and pos_dai < pos_shu
+   and (pos_exta == nil or pos_shu < pos_exta),
+   "I flypy mukz 兼容拆法 束 排在基本区主拆法 杏/呆 后且先于扩A 㕲")
+
+local omk = I.search_hybrid(store, { "木", "口" }, full, 150, nil)
+local omk_shu = index_of(omk, "束")
+local omk_xing = index_of(omk, "杏")
+ok(omk_shu ~= nil and omk_xing ~= nil and omk_xing < omk_shu and omk_shu <= 20,
+   "O 木口 兼容拆法 束 进入前排精确层且位于主拆法 杏 之后")
+
+local kzhc_150 = I.search_components(store, "kzhc", 150, flypy, nil)
+local pos_kzhc = index_of(kzhc_150, "𡀱")
+local pos_hao = index_of(kzhc_150, "號")
+ok(pos_kzhc ~= nil and pos_hao ~= nil and pos_kzhc < pos_hao,
+   "I flypy kzhc 兼容拆法 𡀱 排在超集 號 之前")
+
+local uiui = I.search_components(store, "uiyi", 150, flypy, nil)
+ok(#uiui > 60 and #uiui <= 150, "高碰撞 2 音节 I uiyi 在 150 上限下可输出超过 60 个候选")
+
 print(string.format("全部通过：%d 项", passed))
