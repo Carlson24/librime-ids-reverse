@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <functional>
 #include <limits>
 #include <map>
 #include <optional>
@@ -503,6 +504,104 @@ struct QueryAtoms {
   std::vector<uint16_t> seq;       // 输入原子部件顺序
 };
 
+int64_t FinalizeCandidateScore(IdsStore& store,
+                               uint32_t id,
+                               int missing,
+                               int extra,
+                               int64_t ordered_bonus) {
+  int block = store.Hot(id).block;
+  if (missing == 0) {
+    if (extra == 0) {
+      int64_t score = 100000000 + ordered_bonus;
+      if (block == 0)
+        score += 30000000;
+      else if (block == 1)
+        score += 15000000;
+      return score;
+    }
+    int64_t score = 30000000 - extra * 500000 + ordered_bonus / 2;
+    if (block == 0)
+      score += 4000000;
+    else if (block == 1)
+      score += 2000000;
+    return score;
+  }
+  int64_t score = -missing * 5000000 - extra * 500000;
+  if (block == 0)
+    score += 4000000;
+  else if (block == 1)
+    score += 2000000;
+  return score;
+}
+
+template <typename ScoreFn>
+std::vector<uint32_t> RankWithScorer(
+    IdsStore& store,
+    std::vector<uint32_t> cands,
+    const std::vector<std::string>& normalized,
+    const std::vector<std::string>& raw,
+    const hash_set<uint32_t>* exact_ids,
+    const hash_set<uint32_t>* ordered_exact_ids,
+    size_t score_limit,
+    ScoreFn&& score_fn) {
+  LiteralQuery literal;
+  BuildLiteralQuery(store, raw, &literal);
+  LiteralNodeCache literal_cache;
+
+  const bool single_term = (normalized.size() == 1);
+  size_t limit = std::min<size_t>(cands.size(), score_limit);
+  struct Scored {
+    uint32_t id;
+    int64_t score;
+    int block_tier;
+    int literal;
+    uint32_t freq;
+    size_t index;
+  };
+  std::vector<Scored> scored;
+  scored.reserve(limit);
+  for (size_t i = 0; i < limit; ++i) {
+    uint32_t id = cands[i];
+    int blk = store.Hot(id).block;
+    int64_t sc = score_fn(id);
+    if (ordered_exact_ids && ordered_exact_ids->count(id))
+      sc = BoostExactOrderScore(sc, blk);
+    else if (exact_ids && exact_ids->count(id))
+      sc = BoostExactStructureScore(sc, blk);
+    int literal_hits =
+        literal.needed ? LiteralHits(store, id, literal, &literal_cache) : 0;
+    if (!single_term && literal_hits > 0) {
+      int capped = std::min(literal_hits, 4);
+      sc += static_cast<int64_t>(capped) * 1500000;
+    }
+    int block_tier = (blk == 0) ? 0 : (blk == 1 ? 1 : 2);
+    scored.push_back(
+        {id, sc, block_tier, literal_hits, store.Hot(id).freq, i});
+  }
+  std::sort(scored.begin(), scored.end(),
+            [single_term, need_lit = literal.needed](const Scored& a,
+                                                     const Scored& b) {
+              if (single_term && need_lit) {
+                if (a.block_tier != b.block_tier)
+                  return a.block_tier < b.block_tier;
+                if (a.literal != b.literal)
+                  return a.literal > b.literal;
+              }
+              if (a.score != b.score)
+                return a.score > b.score;
+              if (a.freq != b.freq)
+                return a.freq > b.freq;
+              return a.index < b.index;
+            });
+  std::vector<uint32_t> out;
+  out.reserve(cands.size());
+  for (const auto& it : scored)
+    out.push_back(it.id);
+  for (size_t i = limit; i < cands.size(); ++i)
+    out.push_back(cands[i]);
+  return out;
+}
+
 bool BuildQueryAtoms(IdsStore& store,
                      const std::vector<std::string>& normalized,
                      QueryAtoms* q) {
@@ -597,9 +696,9 @@ int64_t ScoreHybridTokens(IdsStore& store, uint32_t id, const QueryAtoms& q) {
     }
   }
   if (match_macro) {
-    ordered_bonus = 20000000;
+    ordered_bonus = 2000000;
   } else if (match_macro_rev) {
-    ordered_bonus = 10000000;
+    ordered_bonus = 1000000;
   } else if (q.seq.size() == atom_n) {
     bool seq_match = true;
     for (size_t i = 0; i < q.seq.size(); ++i) {
@@ -609,25 +708,11 @@ int64_t ScoreHybridTokens(IdsStore& store, uint32_t id, const QueryAtoms& q) {
       }
     }
     if (seq_match)
-      ordered_bonus = 15000000;
+      ordered_bonus = 1500000;
   }
 
-  int64_t score = 0;
-  if (satisfied) {
-    if (extra_count == 0)
-      score = 50000000 + ordered_bonus;
-    else
-      score = 20000000 - extra_count * 500000 + ordered_bonus / 2;
-  } else {
-    score = -missing_count * 5000000 - extra_count * 500000;
-  }
-
-  int block = store.Hot(id).block;
-  if (block == 0)
-    score += 2000000;
-  else if (block == 1)
-    score += 1000000;
-  return score;
+  return FinalizeCandidateScore(
+      store, id, satisfied ? 0 : missing_count, extra_count, ordered_bonus);
 }
 
 int64_t ScoreHybridStrings(
@@ -688,9 +773,9 @@ int64_t ScoreHybridStrings(
     }
   }
   if (match_macro) {
-    ordered_bonus = 20000000;
+    ordered_bonus = 2000000;
   } else if (match_macro_rev) {
-    ordered_bonus = 10000000;
+    ordered_bonus = 1000000;
   } else if (user_atomic_seq.size() == cand_atomic_list.size()) {
     bool seq_match = true;
     for (size_t i = 0; i < user_atomic_seq.size(); ++i) {
@@ -700,25 +785,11 @@ int64_t ScoreHybridStrings(
       }
     }
     if (seq_match)
-      ordered_bonus = 15000000;
+      ordered_bonus = 1500000;
   }
 
-  int64_t score = 0;
-  if (satisfied) {
-    if (extra_count == 0)
-      score = 50000000 + ordered_bonus;
-    else
-      score = 20000000 - extra_count * 500000 + ordered_bonus / 2;
-  } else {
-    score = -missing_count * 5000000 - extra_count * 500000;
-  }
-
-  int block = store.Hot(id).block;
-  if (block == 0)
-    score += 2000000;
-  else if (block == 1)
-    score += 1000000;
-  return score;
+  return FinalizeCandidateScore(
+      store, id, satisfied ? 0 : missing_count, extra_count, ordered_bonus);
 }
 
 std::vector<uint32_t> RankHybridStrings(
@@ -743,48 +814,12 @@ std::vector<uint32_t> RankHybridStrings(
     }
   }
 
-  LiteralQuery literal;
-  BuildLiteralQuery(store, raw, &literal);
-  LiteralNodeCache literal_cache;
-
-  size_t limit = std::min<size_t>(cands.size(), score_limit);
-  struct Scored {
-    uint32_t id;
-    int64_t score;
-    int literal;
-    uint32_t freq;
-    size_t index;
-  };
-  std::vector<Scored> scored;
-  scored.reserve(limit);
-  for (size_t i = 0; i < limit; ++i) {
-    int64_t sc = ScoreHybridStrings(store, cands[i], norm_input, user_atomics,
-                                    user_atomic_seq, &cache);
-    if (ordered_exact_ids && ordered_exact_ids->count(cands[i]))
-      sc = BoostExactOrderScore(sc);
-    else if (exact_ids && exact_ids->count(cands[i]))
-      sc = BoostExactStructureScore(sc);
-    int literal_hits =
-        literal.needed ? LiteralHits(store, cands[i], literal, &literal_cache)
-                       : 0;
-    scored.push_back({cands[i], sc, literal_hits, store.Hot(cands[i]).freq, i});
-  }
-  std::sort(scored.begin(), scored.end(), [](const Scored& a, const Scored& b) {
-    if (a.literal != b.literal)
-      return a.literal > b.literal;
-    if (a.score != b.score)
-      return a.score > b.score;
-    if (a.freq != b.freq)
-      return a.freq > b.freq;
-    return a.index < b.index;
-  });
-  std::vector<uint32_t> out;
-  out.reserve(cands.size());
-  for (const auto& it : scored)
-    out.push_back(it.id);
-  for (size_t i = limit; i < cands.size(); ++i)
-    out.push_back(cands[i]);
-  return out;
+  return RankWithScorer(store, std::move(cands), normalized, raw, exact_ids,
+                        ordered_exact_ids, score_limit, [&](uint32_t id) {
+                          return ScoreHybridStrings(store, id, norm_input,
+                                                    user_atomics,
+                                                    user_atomic_seq, &cache);
+                        });
 }
 
 std::vector<uint32_t> RankHybrid(IdsStore& store,
@@ -802,47 +837,10 @@ std::vector<uint32_t> RankHybrid(IdsStore& store,
     return RankHybridStrings(store, std::move(cands), normalized, raw,
                              exact_ids, ordered_exact_ids, score_limit);
 
-  LiteralQuery literal;
-  BuildLiteralQuery(store, raw, &literal);
-  LiteralNodeCache literal_cache;
-
-  size_t limit = std::min<size_t>(cands.size(), score_limit);
-  struct Scored {
-    uint32_t id;
-    int64_t score;
-    int literal;
-    uint32_t freq;
-    size_t index;
-  };
-  std::vector<Scored> scored;
-  scored.reserve(limit);
-  for (size_t i = 0; i < limit; ++i) {
-    int64_t sc = ScoreHybridTokens(store, cands[i], q);
-    if (ordered_exact_ids && ordered_exact_ids->count(cands[i]))
-      sc = BoostExactOrderScore(sc);
-    else if (exact_ids && exact_ids->count(cands[i]))
-      sc = BoostExactStructureScore(sc);
-    int literal_hits =
-        literal.needed ? LiteralHits(store, cands[i], literal, &literal_cache)
-                       : 0;
-    scored.push_back({cands[i], sc, literal_hits, store.Hot(cands[i]).freq, i});
-  }
-  std::sort(scored.begin(), scored.end(), [](const Scored& a, const Scored& b) {
-    if (a.literal != b.literal)
-      return a.literal > b.literal;
-    if (a.score != b.score)
-      return a.score > b.score;
-    if (a.freq != b.freq)
-      return a.freq > b.freq;
-    return a.index < b.index;
-  });
-  std::vector<uint32_t> out;
-  out.reserve(cands.size());
-  for (const auto& it : scored)
-    out.push_back(it.id);
-  for (size_t i = limit; i < cands.size(); ++i)
-    out.push_back(cands[i]);
-  return out;
+  return RankWithScorer(store, std::move(cands), normalized, raw, exact_ids,
+                        ordered_exact_ids, score_limit, [&](uint32_t id) {
+                          return ScoreHybridTokens(store, id, q);
+                        });
 }
 
 // ---------------------------------------------------------------------------
@@ -1051,6 +1049,8 @@ void RemoveExcluded(IdsStore& store,
 
 // I 模式：一个音节最多展开多少个部件 token、最多尝试多少个组合。
 constexpr size_t kMaxTokensPerTerm = 16;
+constexpr size_t kMaxRankExactTokens = 256;
+constexpr size_t kMaxRankPrefixTokens = 64;
 constexpr size_t kMaxExactCombinations = 4096;
 constexpr size_t kMaxComponentFront = 256;
 
@@ -1093,11 +1093,24 @@ void CollectExactStructures(IdsStore& store,
   if (normalized.empty())
     return;
 
+  size_t n_terms = normalized.size();
+  size_t per_term_limit = kMaxTokensPerTerm;
+  if (n_terms == 1)
+    per_term_limit = 256;
+  else if (n_terms == 2)
+    per_term_limit = 64;
+  else if (n_terms == 3)
+    per_term_limit = 16;
+  else if (n_terms == 4)
+    per_term_limit = 8;
+  else
+    per_term_limit = 5;
+
   std::vector<std::vector<uint16_t>> choices;
-  choices.reserve(normalized.size());
+  choices.reserve(n_terms);
   for (const auto& term : normalized) {
     std::vector<uint16_t> tokens =
-        ExpandTermTokens(store, term, pinyin_terms, kMaxTokensPerTerm);
+        ExpandTermTokens(store, term, pinyin_terms, per_term_limit);
     if (tokens.empty())
       return;
     choices.push_back(std::move(tokens));
@@ -1173,20 +1186,31 @@ void CollectExactStructures(IdsStore& store,
 struct PinyinAlt {
   uint16_t token = kNoToken;
   std::vector<uint16_t> atoms;
-  std::map<uint16_t, int> atom_counts;
+  std::vector<TokenCount> uniq_counts;
+  uint16_t a1 = kNoToken;
+  int c1 = 0;
+  std::vector<uint16_t> sig;
 };
 
-using PinyinTermAlts = std::vector<std::vector<PinyinAlt>>;
+struct PinyinAltGroup {
+  std::vector<PinyinAlt> alts;
+  hash_map<uint16_t, size_t> by_tok;
+  hash_map<uint16_t, std::vector<size_t>> by_a1;
+  hash_map<uint16_t, std::vector<size_t>> by_any;
+};
+
+using PinyinTermAlts = std::vector<PinyinAltGroup>;
 
 std::vector<uint16_t> ExpandPinyinRankTokens(IdsStore& store,
                                              const std::string& term,
                                              const InputCodec& codec,
-                                             size_t limit) {
+                                             size_t exact_limit,
+                                             size_t prefix_limit) {
   std::vector<uint16_t> out;
   hash_set<uint16_t> seen;
-  auto push = [&](uint16_t t) {
+  auto push = [&](uint16_t t, size_t cap) {
     t = store.CanonToken(t);
-    if (out.size() < limit && seen.insert(t).second)
+    if (out.size() < cap && seen.insert(t).second)
       out.push_back(t);
   };
   if (!IsAsciiAlphaOnly(term))
@@ -1194,17 +1218,31 @@ std::vector<uint16_t> ExpandPinyinRankTokens(IdsStore& store,
   const std::string lower = AsciiLower(term);
   auto it = store.py_map().find(lower);
   if (it != store.py_map().end()) {
-    for (uint16_t t : it->second)
-      push(t);
+    for (uint16_t t : it->second) {
+      push(t, exact_limit);
+      if (out.size() >= exact_limit)
+        break;
+    }
     return out;
   }
-  // 增量输入：音节只是编码前缀时展开所有可能的完整读音。
+  // 增量输入：按匹配音节轮询抽样，防止首个字母序音节占满配额。
+  std::vector<const std::vector<uint16_t>*> lists;
+  size_t max_len = 0;
   for (const auto& pinyin : codec.DecodePrefix(lower)) {
     auto mit = store.py_map().find(pinyin);
-    if (mit == store.py_map().end())
-      continue;
-    for (uint16_t t : mit->second)
-      push(t);
+    if (mit != store.py_map().end() && !mit->second.empty()) {
+      lists.push_back(&mit->second);
+      max_len = std::max(max_len, mit->second.size());
+    }
+  }
+  for (size_t col = 0; col < max_len && out.size() < prefix_limit; ++col) {
+    for (const auto* list : lists) {
+      if (col < list->size()) {
+        push((*list)[col], prefix_limit);
+        if (out.size() >= prefix_limit)
+          break;
+      }
+    }
   }
   return out;
 }
@@ -1215,13 +1253,19 @@ bool BuildPinyinAlternatives(IdsStore& store,
                              PinyinTermAlts* out) {
   out->clear();
   out->reserve(normalized.size());
+  hash_map<std::string, size_t> seen_terms;
   for (const auto& term : normalized) {
-    std::vector<uint16_t> tokens =
-        ExpandPinyinRankTokens(store, term, codec, kMaxTokensPerTerm);
+    auto sit = seen_terms.find(term);
+    if (sit != seen_terms.end()) {
+      out->push_back((*out)[sit->second]);
+      continue;
+    }
+    std::vector<uint16_t> tokens = ExpandPinyinRankTokens(
+        store, term, codec, kMaxRankExactTokens, kMaxRankPrefixTokens);
     if (tokens.empty())
       return false;
-    std::vector<PinyinAlt> alts;
-    alts.reserve(tokens.size());
+    PinyinAltGroup group;
+    group.alts.reserve(tokens.size());
     for (uint16_t t : tokens) {
       PinyinAlt alt;
       alt.token = store.CanonToken(t);
@@ -1237,10 +1281,20 @@ bool BuildPinyinAlternatives(IdsStore& store,
       if (alt.atoms.empty())
         alt.atoms.push_back(alt.token);
       for (uint16_t a : alt.atoms)
-        alt.atom_counts[a] += 1;
-      alts.push_back(std::move(alt));
+        AddTokenCount(&alt.uniq_counts, a);
+      alt.a1 = alt.uniq_counts[0].token;
+      alt.c1 = alt.uniq_counts[0].count;
+      alt.sig = alt.atoms;
+      size_t idx = group.alts.size();
+      if (!group.by_tok.count(alt.token))
+        group.by_tok[alt.token] = idx;
+      group.by_a1[alt.a1].push_back(idx);
+      for (const auto& kv : alt.uniq_counts)
+        group.by_any[kv.token].push_back(idx);
+      group.alts.push_back(std::move(alt));
     }
-    out->push_back(std::move(alts));
+    seen_terms[term] = out->size();
+    out->push_back(std::move(group));
   }
   return true;
 }
@@ -1273,126 +1327,212 @@ int64_t ScorePinyinCandidate(IdsStore& store,
   std::map<uint16_t, int> counts;
   for (uint16_t t : rep)
     counts[t] += 1;
-  std::map<uint16_t, int> available = counts;
+
+  const size_t n_terms = alternatives.size();
+  std::vector<std::vector<const PinyinAlt*>> cand_opts(n_terms);
+  bool single_choice = true;
+
+  for (size_t aidx = 0; aidx < n_terms; ++aidx) {
+    const PinyinAltGroup& group = alternatives[aidx];
+    auto& opts = cand_opts[aidx];
+    if (top) {
+      hash_set<uint16_t> seen_tok;
+      for (uint16_t t : rep) {
+        if (!seen_tok.insert(t).second)
+          continue;
+        auto it = group.by_tok.find(t);
+        if (it != group.by_tok.end())
+          opts.push_back(&group.alts[it->second]);
+      }
+      if (opts.empty()) {
+        if (group.alts.empty())
+          return std::numeric_limits<int64_t>::min();
+        opts.push_back(&group.alts[0]);
+      } else if (opts.size() > 1) {
+        std::sort(opts.begin(), opts.end(),
+                  [&](const PinyinAlt* a, const PinyinAlt* b) {
+                    return group.by_tok.at(a->token) <
+                           group.by_tok.at(b->token);
+                  });
+      }
+    } else {
+      std::set<std::vector<uint16_t>> seen_sig;
+      for (const auto& ckv : counts) {
+        auto bit = group.by_a1.find(ckv.first);
+        if (bit == group.by_a1.end())
+          continue;
+        for (size_t alt_idx : bit->second) {
+          const PinyinAlt& alt = group.alts[alt_idx];
+          if (seen_sig.count(alt.sig) || ckv.second < alt.c1)
+            continue;
+          bool fit = true;
+          for (size_t k = 1; k < alt.uniq_counts.size(); ++k) {
+            auto cit = counts.find(alt.uniq_counts[k].token);
+            if (cit == counts.end() || cit->second < alt.uniq_counts[k].count) {
+              fit = false;
+              break;
+            }
+          }
+          if (fit) {
+            seen_sig.insert(alt.sig);
+            opts.push_back(&alt);
+          }
+        }
+      }
+      if (opts.empty()) {
+        if (group.alts.empty())
+          return std::numeric_limits<int64_t>::min();
+        hash_set<size_t> checked;
+        const PinyinAlt* fb = &group.alts[0];
+        int fb_ov = 0;
+        size_t fb_sz = std::numeric_limits<size_t>::max();
+        for (const auto& ckv : counts) {
+          auto bit = group.by_any.find(ckv.first);
+          if (bit == group.by_any.end())
+            continue;
+          for (size_t alt_idx : bit->second) {
+            if (!checked.insert(alt_idx).second)
+              continue;
+            const PinyinAlt& alt = group.alts[alt_idx];
+            int overlap = 0;
+            for (const auto& kv : alt.uniq_counts) {
+              auto cit = counts.find(kv.token);
+              int have = cit == counts.end() ? 0 : cit->second;
+              overlap += std::min(kv.count, have);
+            }
+            size_t sz = alt.atoms.size();
+            if (overlap > fb_ov || (overlap == fb_ov && sz < fb_sz)) {
+              fb = &alt;
+              fb_ov = overlap;
+              fb_sz = sz;
+            }
+          }
+        }
+        opts.push_back(fb);
+      } else if (opts.size() > 1) {
+        std::sort(opts.begin(), opts.end(),
+                  [](const PinyinAlt* a, const PinyinAlt* b) {
+                    return a->atoms.size() > b->atoms.size();
+                  });
+      }
+    }
+    if (opts.size() > 1)
+      single_choice = false;
+  }
+
   std::map<uint16_t, int> required;
   std::vector<uint16_t> chosen;
-
-  for (const auto& alts : alternatives) {
-    const PinyinAlt* chosen_alt = nullptr;
-    int chosen_size = -1;
-    const PinyinAlt* fallback_alt = nullptr;
-    int fallback_overlap = -1;
-    for (const auto& alt : alts) {
-      int overlap = 0;
-      bool fit = true;
+  auto eval_picks = [&](const std::vector<const PinyinAlt*>& picks,
+                        int* out_missing) -> int64_t {
+    required.clear();
+    chosen.clear();
+    for (const PinyinAlt* alt : picks) {
       if (top) {
-        auto it = available.find(alt.token);
-        int have = it == available.end() ? 0 : it->second;
-        overlap = std::min(1, have);
-        fit = have >= 1;
+        required[alt->token] += 1;
+        chosen.push_back(alt->token);
       } else {
-        for (const auto& kv : alt.atom_counts) {
-          auto it = available.find(kv.first);
-          int have = it == available.end() ? 0 : it->second;
-          overlap += std::min(kv.second, have);
-          if (have < kv.second)
-            fit = false;
+        for (uint16_t t : alt->atoms) {
+          required[t] += 1;
+          chosen.push_back(t);
         }
       }
-      if (fit) {
-        if (top) {
-          chosen_alt = &alt;
+    }
+    int missing = 0;
+    int extra = 0;
+    for (const auto& kv : required) {
+      auto it = counts.find(kv.first);
+      int have = it == counts.end() ? 0 : it->second;
+      if (have < kv.second)
+        missing += kv.second - have;
+    }
+    for (const auto& kv : counts) {
+      auto it = required.find(kv.first);
+      int need = it == required.end() ? 0 : it->second;
+      if (kv.second > need)
+        extra += kv.second - need;
+    }
+    int64_t ordered_bonus = 0;
+    if (chosen.size() == rep.size()) {
+      bool same_order = true;
+      for (size_t i = 0; i < rep.size(); ++i) {
+        if (chosen[i] != rep[i]) {
+          same_order = false;
           break;
         }
-        int sz = static_cast<int>(alt.atoms.size());
-        if (sz > chosen_size) {
-          chosen_alt = &alt;
-          chosen_size = sz;
+      }
+      if (same_order) {
+        ordered_bonus = top ? 2000000 : 1500000;
+      } else if (top) {
+        bool reverse_order = true;
+        const size_t n = rep.size();
+        for (size_t i = 0; i < n; ++i) {
+          if (chosen[i] != rep[n - i - 1]) {
+            reverse_order = false;
+            break;
+          }
         }
-      } else if (overlap > fallback_overlap) {
-        fallback_alt = &alt;
-        fallback_overlap = overlap;
+        if (reverse_order)
+          ordered_bonus = 1000000;
       }
     }
-    if (!chosen_alt)
-      chosen_alt = fallback_alt;
-    if (!chosen_alt)
-      return std::numeric_limits<int64_t>::min();
+    *out_missing = missing;
+    return FinalizeCandidateScore(store, id, missing, extra, ordered_bonus);
+  };
 
-    if (top) {
-      uint16_t t = chosen_alt->token;
-      required[t] += 1;
-      chosen.push_back(t);
-      auto it = available.find(t);
-      if (it != available.end() && it->second > 0)
-        it->second -= 1;
-    } else {
-      for (uint16_t t : chosen_alt->atoms) {
-        required[t] += 1;
-        chosen.push_back(t);
-        auto it = available.find(t);
-        if (it != available.end() && it->second > 0)
-          it->second -= 1;
+  std::vector<const PinyinAlt*> picks(n_terms, nullptr);
+  if (single_choice) {
+    for (size_t i = 0; i < n_terms; ++i)
+      picks[i] = cand_opts[i][0];
+    int dummy = 0;
+    return eval_picks(picks, &dummy);
+  }
+
+  std::map<uint16_t, int> avail = counts;
+  int64_t best_score = std::numeric_limits<int64_t>::min();
+  int best_missing = std::numeric_limits<int>::max();
+  int evals = 0;
+  std::function<void(size_t, int)> dfs = [&](size_t aidx, int cur_missing) {
+    if (evals >= 48)
+      return;
+    if (best_missing == 0 && cur_missing > 0)
+      return;
+    if (aidx >= n_terms) {
+      ++evals;
+      int mis = 0;
+      int64_t sc = eval_picks(picks, &mis);
+      if (mis < best_missing || (mis == best_missing && sc > best_score)) {
+        best_score = sc;
+        best_missing = mis;
       }
+      return;
     }
-  }
-
-  int missing = 0;
-  int extra = 0;
-  for (const auto& kv : required) {
-    auto it = counts.find(kv.first);
-    int have = it == counts.end() ? 0 : it->second;
-    if (have < kv.second)
-      missing += kv.second - have;
-  }
-  for (const auto& kv : counts) {
-    auto it = required.find(kv.first);
-    int need = it == required.end() ? 0 : it->second;
-    if (kv.second > need)
-      extra += kv.second - need;
-  }
-
-  int64_t ordered_bonus = 0;
-  if (chosen.size() == rep.size()) {
-    bool same_order = true;
-    for (size_t i = 0; i < rep.size(); ++i) {
-      if (chosen[i] != rep[i]) {
-        same_order = false;
+    for (const PinyinAlt* alt : cand_opts[aidx]) {
+      picks[aidx] = alt;
+      int add_missing = 0;
+      if (top) {
+        int av = avail[alt->token];
+        if (av <= 0)
+          add_missing = 1;
+        avail[alt->token] = av - 1;
+        dfs(aidx + 1, cur_missing + add_missing);
+        avail[alt->token] = av;
+      } else {
+        for (const auto& kv : alt->uniq_counts) {
+          int av = avail[kv.token];
+          if (av < kv.count)
+            add_missing += av > 0 ? (kv.count - av) : kv.count;
+          avail[kv.token] = av - kv.count;
+        }
+        dfs(aidx + 1, cur_missing + add_missing);
+        for (const auto& kv : alt->uniq_counts)
+          avail[kv.token] += kv.count;
+      }
+      if (evals >= 48)
         break;
-      }
     }
-    if (same_order) {
-      ordered_bonus = top ? 20000000 : 15000000;
-    } else if (top) {
-      bool reverse_order = true;
-      const size_t n = rep.size();
-      for (size_t i = 0; i < n; ++i) {
-        if (chosen[i] != rep[n - i - 1]) {
-          reverse_order = false;
-          break;
-        }
-      }
-      if (reverse_order)
-        ordered_bonus = 10000000;
-    }
-  }
-
-  int64_t score = 0;
-  if (missing == 0) {
-    if (extra == 0)
-      score = 50000000 + ordered_bonus;
-    else
-      score = 20000000 - extra * 500000 + ordered_bonus / 2;
-  } else {
-    score = -missing * 5000000 - extra * 500000;
-  }
-
-  int block = store.Hot(id).block;
-  if (block == 0)
-    score += 2000000;
-  else if (block == 1)
-    score += 1000000;
-  return score;
+  };
+  dfs(0, 0);
+  return best_score;
 }
 
 std::vector<uint32_t> RankHybridPinyin(
@@ -1413,54 +1553,18 @@ std::vector<uint32_t> RankHybridPinyin(
                       ordered_exact_ids, score_limit);
   }
 
-  LiteralQuery literal;
-  BuildLiteralQuery(store, raw, &literal);
-  LiteralNodeCache literal_cache;
-
-  size_t limit = std::min<size_t>(cands.size(), score_limit);
-  struct Scored {
-    uint32_t id;
-    int64_t score;
-    int literal;
-    uint32_t freq;
-    size_t index;
-  };
-  std::vector<Scored> scored;
-  scored.reserve(limit);
-  for (size_t i = 0; i < limit; ++i) {
-    int64_t top_score =
-        ScorePinyinCandidate(store, cands[i], alternatives, true);
-    int64_t atom_score =
-        ScorePinyinCandidate(store, cands[i], alternatives, false);
-    int64_t sc = std::max(top_score, atom_score);
-    if (ordered_exact_ids && ordered_exact_ids->count(cands[i]))
-      sc = BoostExactOrderScore(sc);
-    else if (exact_ids && exact_ids->count(cands[i]))
-      sc = BoostExactStructureScore(sc);
-    int literal_hits =
-        literal.needed ? LiteralHits(store, cands[i], literal, &literal_cache)
-                       : 0;
-    scored.push_back({cands[i], sc, literal_hits, store.Hot(cands[i]).freq, i});
-  }
-  std::sort(scored.begin(), scored.end(), [](const Scored& a, const Scored& b) {
-    if (a.literal != b.literal)
-      return a.literal > b.literal;
-    if (a.score != b.score)
-      return a.score > b.score;
-    if (a.freq != b.freq)
-      return a.freq > b.freq;
-    return a.index < b.index;
-  });
-  std::vector<uint32_t> out;
-  out.reserve(cands.size());
-  for (const auto& it : scored)
-    out.push_back(it.id);
-  for (size_t i = limit; i < cands.size(); ++i)
-    out.push_back(cands[i]);
-  return out;
+  return RankWithScorer(
+      store, std::move(cands), normalized, raw, exact_ids, ordered_exact_ids,
+      score_limit, [&](uint32_t id) {
+        int64_t top_score =
+            ScorePinyinCandidate(store, id, alternatives, true);
+        int64_t atom_score =
+            ScorePinyinCandidate(store, id, alternatives, false);
+        return std::max(top_score, atom_score);
+      });
 }
 
-// I 模式单音节完整读音：把该读音的部件本身排到候选最前面。
+// I 模式单音节完整读音：把该读音的部件本身排到候选最前面（基本/扩A 优先）。
 std::vector<uint32_t> CollectComponentFront(
     IdsStore& store,
     const std::vector<std::string>& normalized,
@@ -1473,18 +1577,28 @@ std::vector<uint32_t> CollectComponentFront(
   if (it == store.py_map().end())
     return out;
 
+  std::vector<uint32_t> other_blk;
   hash_set<uint32_t> seen;
   for (uint16_t t : it->second) {
     uint32_t cp = store.TokenCp(t);
     uint32_t id = cp ? store.IdOfCp(cp) : kInvalidId;
     if (id == kInvalidId || !seen.insert(id).second)
       continue;
-    if (disabled_blocks &&
-        disabled_blocks->count(static_cast<int>(store.Hot(id).block)))
+    int blk = static_cast<int>(store.Hot(id).block);
+    if (disabled_blocks && disabled_blocks->count(blk))
       continue;
-    out.push_back(id);
+    if (blk <= 1) {
+      out.push_back(id);
+      if (out.size() >= kMaxComponentFront)
+        break;
+    } else {
+      other_blk.push_back(id);
+    }
+  }
+  for (uint32_t id : other_blk) {
     if (out.size() >= kMaxComponentFront)
       break;
+    out.push_back(id);
   }
   return out;
 }
@@ -1539,11 +1653,24 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
       cands.assign(head, head + e->head_cnt);
     } else {
       hash_set<uint32_t> seen;
-      for (const KeyEntry* e : entries) {
-        const uint32_t* head = store.HeadIds(*e);
-        for (uint32_t i = 0; i < e->head_cnt; ++i) {
-          if (seen.insert(head[i]).second)
-            cands.push_back(head[i]);
+      uint32_t max_h = 0;
+      for (const KeyEntry* e : entries)
+        max_h = std::max(max_h, e->head_cnt);
+      const uint32_t step = 16;
+      const size_t cap = std::max<size_t>(max_results * 16, 1200);
+      for (uint32_t off = 0; off < max_h && cands.size() < cap; off += step) {
+        for (const KeyEntry* e : entries) {
+          const uint32_t* head = store.HeadIds(*e);
+          uint32_t hi = std::min(e->head_cnt, off + step);
+          for (uint32_t i = off; i < hi; ++i) {
+            if (seen.insert(head[i]).second) {
+              cands.push_back(head[i]);
+              if (cands.size() >= cap)
+                break;
+            }
+          }
+          if (cands.size() >= cap)
+            break;
         }
       }
     }
@@ -1559,11 +1686,12 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
                 cands.end());
   }
   RemoveExcluded(store, exclude_entries, &cands);
-  if (order.size() >= 2 && cands.size() > 500) {
+  const size_t keep_k = std::max<size_t>(max_results, 600);
+  if (order.size() >= 2 && cands.size() > keep_k) {
     // IntersectPostings 按 id（Unicode 码位）升序返回，扩A（0x3400..0x4DBF）
-    // 会排在基本区（0x4E00..0x9FFF）之前；先按字频截取前 500，避免高频基本字
-    // 被 score_limit = 500 截掉。
-    std::partial_sort(cands.begin(), cands.begin() + 500, cands.end(),
+    // 会排在基本区（0x4E00..0x9FFF）之前；先按字频截取前 keep_k，避免高频基本字
+    // 被 score_limit 截掉。
+    std::partial_sort(cands.begin(), cands.begin() + keep_k, cands.end(),
                       [&](uint32_t a, uint32_t b) {
                         uint32_t fa = store.Hot(a).freq;
                         uint32_t fb = store.Hot(b).freq;
@@ -1571,7 +1699,7 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
                           return fa > fb;
                         return a < b;
                       });
-    cands.resize(500);
+    cands.resize(keep_k);
   }
 
   // 顶层叶子多重集精确匹配：不依赖字频 head，也不受普通候选打分上限影响。
@@ -1627,9 +1755,9 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
   }
   cands.swap(merged);
 
-  size_t score_limit = 500;
+  size_t score_limit = 600;
   if (!exact_set.empty())
-    score_limit = std::min<size_t>(cands.size(), 500 + exact_set.size());
+    score_limit = std::min<size_t>(cands.size(), 600 + exact_set.size());
   if (pinyin_terms) {
     cands = RankHybridPinyin(store, std::move(cands), normalized, leaves, codec,
                              exact_set.empty() ? nullptr : &exact_set,

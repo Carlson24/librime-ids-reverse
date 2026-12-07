@@ -47,7 +47,8 @@ EQUIV_GROUPS = [
     {'糹', '糸', '纟', '⺰', '⺱'},
     {'犭', '犬', '⺲'},
     {'辶', '辵', '⻌', '⻍'},
-    {'阝', '阜', '邑', '⻖', '⻗'},
+    {'阝', '阜', '邑', '⻖', '⻏'},
+    {'雨', '⻗'},
     {'王', '⺩', '𤣩'},
     {'⺆', '冂'},
     {'攵', '攴', '⺙'},
@@ -172,7 +173,21 @@ RADICAL_PINYIN = {
     '阝': ['er', 'fu', 'yi'],
     '卩': ['er', 'jie'],
     '⻖': ['er', 'fu'],
-    '⻗': ['er', 'yi'],
+    '⻏': ['er', 'yi'],
+    '⻗': ['yu'],
+    '乐': ['le', 'yue'],
+    '重': ['zhong', 'chong'],
+    '曾': ['zeng', 'ceng'],
+    '调': ['diao', 'tiao'],
+    '藏': ['cang', 'zang'],
+    '省': ['sheng', 'xing'],
+    '解': ['jie', 'xie'],
+    '降': ['jiang', 'xiang'],
+    '率': ['lv', 'shuai'],
+    '参': ['can', 'shen'],
+    '单': ['dan', 'shan'],
+    '说': ['shuo'],
+    '丝': ['si'],
     '亻': ['ren'],
     '人': ['ren'],
     '彳': ['ren', 'chi'],
@@ -538,7 +553,7 @@ def calculate_char_weight(ch, weights):
         return 1000000 - (cp - 0x4E00)
     # CJK Compatibility Ideographs (U+F900 ~ U+FAFF)
     elif 0xF900 <= cp <= 0xFAFF:
-        return 600000 - (cp - 0xF900)
+        return 200000 - (cp - 0xF900)
     # CJK Unified Ideographs Extension A (U+3400 ~ U+4DBF)
     elif 0x3400 <= cp <= 0x4DBF:
         return 500000 - (cp - 0x3400)
@@ -668,7 +683,8 @@ def main():
                             selected = item
                             break
                     clean_seq = re.sub(r'\([a-zA-Z0-9\.,_\-]+\)$', '', selected).strip()
-                    clean_seq = re.sub(r'#\(([^()]+)\)', r'\1', clean_seq).replace('#', '')
+                    clean_seq = re.sub(r'#\(([^()]+)\)', lambda m: re.sub(r'[a-zA-Z0-9\.,_\-]+', '', m.group(1)), clean_seq).replace('#', '')
+                    clean_seq = re.sub(r'\[[0-9:\-]+\]', '', clean_seq)
                     clean_seq = re.sub(r'\{([^{}]+)\}', r'\1', clean_seq).strip()
                     if not clean_seq:
                         clean_seq = ch
@@ -697,7 +713,8 @@ def main():
 
                     for col_idx, item in all_raw:
                         c_clean = re.sub(r'\([a-zA-Z0-9\.,_\-]+\)$', '', item).strip()
-                        c_clean = re.sub(r'#\(([^()]+)\)', r'\1', c_clean).replace('#', '')
+                        c_clean = re.sub(r'#\(([^()]+)\)', lambda m: re.sub(r'[a-zA-Z0-9\.,_\-]+', '', m.group(1)), c_clean).replace('#', '')
+                        c_clean = re.sub(r'\[[0-9:\-]+\]', '', c_clean)
                         c_clean = re.sub(r'\{([^{}]+)\}', r'\1', c_clean).strip()
                         if c_clean and c_clean != ch:
                             tokens = [c for c in c_clean if c not in idc and c != ch and not c.isspace() and is_valid_comp(c)]
@@ -915,13 +932,22 @@ def main():
         ],
         'shui': ['氵', '水', '氺', '⺡', '冫'],
         'cao': ['艹', '艸', '⺾', '⻀', '屮', '廾', '卄'],
-        'er': ['阝', '卩', '⻖', '⻗', '儿', '兒'],
+        'er': ['阝', '卩', '⻖', '⻏', '儿', '兒'],
         'ren': ['亻', '人', '彳', '⺅', '𠆢', '𠂉'],
         'shou': ['扌', '手', '龵'],
         'huo': ['灬', '火', '⺣'],
         'xin': ['忄', '心', '⺖', '⺗'],
         'jin': ['钅', '金', '釒', '⻐'],
-        'yan': ['讠', '言', '訁'],
+        'yan': ['讠', '言', '訁', '炎', '严', '延', '岩', '眼', '燕', '匽'],
+        'bing': ['疒', '冫', '并', '並', '丙', '冰', '兵'],
+        'yi': ['一', '乙', '衤', '衣', '义', '乂', '亿', '已', '以', '⺭'],
+        'wu': ['五', '午', '吾', '吴', '毋', '乌', '无', '戊', '勿', '物', '武'],
+        'xi': ['夕', '西', '习', '系', '戏', '希', '昔', '息', '吸'],
+        'fu': ['父', '夫', '阝', '⻖', '付', '弗', '伏', '扶', '负', '孚', '畐'],
+        'you': ['又', '友', '右', '由', '有', '尤', '酉', '幼'],
+        'bi': ['比', '匕', '币', '必', '毕', '闭', '鼻', '畀', '辟'],
+        'wei': ['为', '卫', '未', '囗', '韦', '韋', '危', '围', '尾', '味', '為'],
+        'jian': ['见', '見', '戋', '戔', '坚', '尖', '间', '建', '兼', '监', '監', '件'],
         'si': ['纟', '糸', '糹', '⺰', '⺱', '丝', '厶', '龴'],
         'quan': ['犭', '犬', '⺲'],
         'zou': ['辶', '辵', '⻌', '⻍', '龰', '廴'],
@@ -940,10 +966,10 @@ def main():
         'xing': ['兴', '𭕄'],
         'juan': ['龹', '卷', '券'],
         'heng': ['一', '㇐'],
-        'shu': ['丨', '亅', '㇑'],
+        'shu': ['丨', '亅', '㇑', '书', '术', '束', '殳', '黍', '鼠', '㇓', '㇗', '㇚'],
         'pie': ['丿', '㇒'],
         'dian': ['丶', '乀', '㇔'],
-        'qian': ['佥', '僉', '㑒', '䒑'],
+        'qian': ['千', '欠', '迁', '前', '浅', '牵', '佥', '僉', '㑒', '䒑', '凵'],
         'dong': ['东', '東', '𫠣'],
         'chuan': ['川', '巛', '𫶧'],
         'mu': ['木', '目', '母', '亩'],
@@ -973,9 +999,12 @@ def main():
 
     def comp_sort_key(py, c):
         if py in RADICAL_PREFERRED_ORDER and c in RADICAL_PREFERRED_ORDER[py]:
-            return (0, RADICAL_PREFERRED_ORDER[py].index(c))
-        is_rad = c in RADICAL_PINYIN
-        return (1 if is_rad else 2, c)
+            return (0, RADICAL_PREFERRED_ORDER[py].index(c), 0, 0)
+        tier = 1 if (c in BASIC_RADICALS or c in STROKE_DATA) else 2
+        cp = ord(c) if len(c) == 1 else 0
+        w = calculate_char_weight(c, weights) if cp else 0
+        blk = get_unicode_block(cp)[0] if cp else 16
+        return (tier, -w, blk, cp)
 
     with open(OUTPUT_INDEX, 'w', encoding='utf-8') as f:
         # Write pinyin -> components mappings first
@@ -1066,10 +1095,11 @@ def main():
         "衤": "⺭", "衣": "⺭", "⺭": "⺭", "𧘇": "⺭",
         "釒": "⻐", "金": "⻐", "钅": "⻐", "⻐": "⻐", "⻑": "⻐",
         "飠": "⻠", "食": "⻠", "饣": "⻠", "⻠": "⻠", "⻡": "⻠", "𩙿": "⻠",
-        "糹": "⺰", "糸": "⺰", "纟": "⺰", "⺰": "⺰", "⺱": "⺰",
+        "糹": "⺰", "糸": "⺰", "纟": "⺰", "⺰": "⺰", "⺱": "⺰", "丝": "⺰",
         "犭": "⺲", "犬": "⺲", "⺲": "⺲",
         "辶": "⻌", "辵": "⻌", "⻌": "⻌", "⻍": "⻌",
-        "阝": "⻖", "阜": "⻖", "邑": "⻖", "⻖": "⻖", "⻗": "⻖",
+        "阝": "⻖", "阜": "⻖", "邑": "⻖", "⻖": "⻖", "⻏": "⻖",
+        "雨": "雨", "⻗": "雨",
         "王": "⺩", "⺩": "⺩", "𤣩": "⺩", "玉": "⺩",
         "⺆": "冂", "冂": "冂",
         "攵": "⺙", "攴": "⺙", "⺙": "⺙",
@@ -1231,7 +1261,7 @@ def main():
     leaves_orig = {}    # cp -> [原始字形]
     leaves_canon = {}   # cp -> [Canon 后字形]
     for cp in chars:
-        raw = [c for c in primary_ids.get(cp, "") if c not in idc]
+        raw = [c for c in primary_ids.get(cp, "") if c not in idc and is_valid_comp(c)]
         if not raw:
             raw = [chr(cp)]
         leaves_orig[cp] = raw

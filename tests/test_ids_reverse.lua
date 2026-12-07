@@ -194,6 +194,17 @@ ok(utf8.char(store:cp_of_id(binghuohuo[1])) == "痰",
 local flypy_bkhoho = search("bkhoho", flypy)
 ok(utf8.char(store:cp_of_id(flypy_bkhoho[1])) == "痰",
    "I flypy bkhoho 首选 痰")
+ok(utf8.char(store:cp_of_id(search("bingyan")[1])) == "痰",
+   "I bingyan 首选 痰")
+ok(utf8.char(store:cp_of_id(search("bkyj", flypy)[1])) == "痰",
+   "I flypy bkyj 首选 痰")
+ok(utf8.char(store:cp_of_id(search("yjhoho", flypy)[1])) == "谈",
+   "I flypy yjhoho 首选 谈")
+local yanwu_pos = index_of(search("yanwu"), "误")
+ok(yanwu_pos ~= nil and yanwu_pos <= 5, "I yanwu 误 进入前五")
+ok(utf8.char(store:cp_of_id(search("yi")[1])) == "一", "I yi 首选 一")
+ok(utf8.char(store:cp_of_id(search("bing")[1])) == "疒", "I bing 首选 疒")
+ok(utf8.char(store:cp_of_id(search("huoyue")[1])) == "烁", "I huoyue 首选 烁")
 ok(#search("m") > 0, "I 前缀 m 非空")
 ok(#search("sh") > 0, "I 前缀 sh 非空")
 ok(#search("木口") == 0, "I 模式不支持汉字部件输入")
@@ -254,6 +265,20 @@ ok(o_yan_pos ~= nil and
    "O 讠 优先原始字形 计")
 local he_ids = hybrid({ "人", "一", "口" })
 ok(utf8.char(store:cp_of_id(he_ids[1])) == "合", "O 人一口 首选 合")
+ok(utf8.char(store:cp_of_id(hybrid({ "木", "木", "口" })[1])) == "啉",
+   "O 木木口 首选基本区 啉")
+ok(utf8.char(store:cp_of_id(hybrid({ "水", "少" })[1])) == "沙",
+   "O 水少 首选 沙")
+ok(utf8.char(store:cp_of_id(hybrid({ "手", "分" })[1])) == "扮",
+   "O 手分 首选 扮")
+local renmu_pos = index_of(hybrid({ "人", "木" }), "休")
+ok(renmu_pos ~= nil and renmu_pos <= 2, "O 人木 休 进入前二")
+ok(utf8.char(store:cp_of_id(hybrid({ "丝", "少" })[1])) == "纱",
+   "O 丝少 首选 纱")
+ok(utf8.char(store:cp_of_id(hybrid({ "口", "丝" })[1])) == "咝",
+   "O 口丝 首选 咝")
+local you_leaves = store:leaves(store:id_of_cp(utf8.codepoint("由")))
+ok(#you_leaves == 2, "由 叶子不含切片标记噪声")
 
 -- 逆波兰后缀表达式
 local sen_minus = hybrid({ "森", "木", "-" })

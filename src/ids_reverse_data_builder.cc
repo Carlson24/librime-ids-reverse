@@ -253,7 +253,7 @@ Weight CalculateWeight(const std::string& ch,
   if (cp >= 0x4E00 && cp <= 0x9FFF)
     return 1000000 - static_cast<int64_t>(cp - 0x4E00);
   if (cp >= 0xF900 && cp <= 0xFAFF)
-    return 600000 - static_cast<int64_t>(cp - 0xF900);
+    return 200000 - static_cast<int64_t>(cp - 0xF900);
   if (cp >= 0x3400 && cp <= 0x4DBF)
     return 500000 - static_cast<int64_t>(cp - 0x3400);
   if (cp >= 0x2F00 && cp <= 0x2FDF)
@@ -326,6 +326,32 @@ std::string StripTrailingParenTag(const std::string& in) {
   return in.substr(0, open);
 }
 
+std::string StripSliceBrackets(const std::string& in) {
+  std::string out;
+  out.reserve(in.size());
+  for (size_t i = 0; i < in.size();) {
+    if (in[i] == '[') {
+      size_t close = in.find(']', i + 1);
+      if (close != std::string::npos && close > i + 1) {
+        bool valid = true;
+        for (size_t k = i + 1; k < close; ++k) {
+          char c = in[k];
+          if (!((c >= '0' && c <= '9') || c == ':' || c == '-')) {
+            valid = false;
+            break;
+          }
+        }
+        if (valid) {
+          i = close + 1;
+          continue;
+        }
+      }
+    }
+    out.push_back(in[i++]);
+  }
+  return out;
+}
+
 std::string ReplaceHashParen(const std::string& in) {
   std::string out;
   for (size_t i = 0; i < in.size();) {
@@ -336,7 +362,13 @@ std::string ReplaceHashParen(const std::string& in) {
           std::string inner = in.substr(i + 2, close - i - 2);
           if (!inner.empty() && inner.find('(') == std::string::npos &&
               inner.find(')') == std::string::npos) {
-            out += inner;
+            for (char ch : inner) {
+              if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                    (ch >= '0' && ch <= '9') || ch == '.' || ch == ',' ||
+                    ch == '_' || ch == '-')) {
+                out.push_back(ch);
+              }
+            }
             i = close + 1;
             continue;
           }
@@ -878,7 +910,7 @@ bool Builder::ParseZitools(const fs::path& path, bool primary) {
       }
     }
     std::string clean = Trim(StripTrailingParenTag(selected));
-    clean = ReplaceHashParen(clean);
+    clean = StripSliceBrackets(ReplaceHashParen(clean));
     clean = Trim(ReplaceCurlyInner(clean));
     if (clean.empty())
       clean = ch;
@@ -919,7 +951,7 @@ bool Builder::ParseZitools(const fs::path& path, bool primary) {
     }
     for (const auto& item : all_raw) {
       std::string c_clean = Trim(StripTrailingParenTag(item.second));
-      c_clean = ReplaceHashParen(c_clean);
+      c_clean = StripSliceBrackets(ReplaceHashParen(c_clean));
       c_clean = Trim(ReplaceCurlyInner(c_clean));
       if (c_clean.empty() || c_clean == ch)
         continue;
@@ -1319,7 +1351,7 @@ void Builder::BuildLeavesAndAtoms() {
     auto it = primary.find(cp);
     if (it != primary.end()) {
       for (const auto& c : Utf8Chars(it->second)) {
-        if (!IsIdsOperator(FirstCp(c)))
+        if (!IsIdsOperator(FirstCp(c)) && IsValidComp(c))
           raw.push_back(c);
       }
     }
@@ -1686,21 +1718,20 @@ bool Builder::WriteBinary() {
       const std::string& c = tokens_[id];
       if (order != tables::RadicalPreferredOrder().end()) {
         auto pos = std::find(order->second.begin(), order->second.end(), c);
-        if (pos != order->second.end())
+        if (pos != order->second.end()) {
           return std::make_tuple(
-              0, static_cast<int>(pos - order->second.begin()), std::string());
+              0, static_cast<int64_t>(pos - order->second.begin()),
+              static_cast<int>(0), static_cast<uint32_t>(0));
+        }
       }
-      int rank = tables::RadicalPinyin().count(c) ? 1 : 2;
-      return std::make_tuple(rank, 0, c);
+      int tier = (IsBasicRadical(c) || IsStrokeChar(c)) ? 1 : 2;
+      uint32_t cp = IsSingleChar(c) ? FirstCp(c) : 0;
+      Weight w = cp ? CalculateWeight(c, weights_) : 0;
+      int blk = cp ? static_cast<int>(BlockId(cp)) : 16;
+      return std::make_tuple(tier, -w, blk, cp);
     };
     std::stable_sort(ids.begin(), ids.end(), [&](uint16_t a, uint16_t b) {
-      auto ka = sort_key(a);
-      auto kb = sort_key(b);
-      if (std::get<0>(ka) != std::get<0>(kb))
-        return std::get<0>(ka) < std::get<0>(kb);
-      if (std::get<0>(ka) == 0)
-        return std::get<1>(ka) < std::get<1>(kb);
-      return std::get<2>(ka) < std::get<2>(kb);
+      return sort_key(a) < sort_key(b);
     });
     AppendU16(&py_blob_, static_cast<uint16_t>(py.size()));
     AppendBytes(&py_blob_, py);

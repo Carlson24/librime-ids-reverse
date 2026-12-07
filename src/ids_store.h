@@ -52,24 +52,38 @@ enum SectionType {
   kSecPyChar = 20,
 };
 
-// 顶层部件多重集精确匹配的排序保底。普通混合叶序匹配最高约 6700 万，
-// 因此精确结构至少保底 7000 万。
-constexpr int64_t kExactStructureBonus = 20000000;
-constexpr int64_t kExactStructureFloor = 70000000;
+// 顶层部件多重集精确匹配的排序加分与分块保底分数。
+// 精确匹配基础分 1 亿，基本区 +3000 万 / 扩A +1500 万，保证同为精确匹配时
+// 基本区永远优于扩展区。
+constexpr int64_t kExactBase = 100000000;
+constexpr int64_t kExactBlock0Bonus = 30000000;
+constexpr int64_t kExactBlock1Bonus = 15000000;
+constexpr int64_t kExactStructureBonus = 2000000;
+constexpr int64_t kExactStructureFloor = 102000000;
 
-inline int64_t BoostExactStructureScore(int64_t score) {
-  score += kExactStructureBonus;
-  return score < kExactStructureFloor ? kExactStructureFloor : score;
+inline int64_t ExactBlockBonus(int block) {
+  if (block == 0)
+    return kExactBlock0Bonus;
+  if (block == 1)
+    return kExactBlock1Bonus;
+  return 0;
 }
 
-// I 模式按音节展开部件后，顶层 IDS 顺序也完全一致的候选再提一档，
-// 例如 Idingkou -> 丁+口 -> 可 要排在 口+丁 -> 叮 前面。
-constexpr int64_t kExactOrderBonus = 40000000;
-constexpr int64_t kExactOrderFloor = 90000000;
+inline int64_t BoostExactStructureScore(int64_t score, int block = 2) {
+  int64_t floor = kExactBase + ExactBlockBonus(block) + kExactStructureBonus;
+  score += kExactStructureBonus;
+  return score < floor ? floor : score;
+}
 
-inline int64_t BoostExactOrderScore(int64_t score) {
+// 顶层 IDS 顺序也完全一致的候选再提一档，
+// 例如 Idingkou -> 丁+口 -> 可 排在 口+丁 -> 叮 前面。
+constexpr int64_t kExactOrderBonus = 4000000;
+constexpr int64_t kExactOrderFloor = 104000000;
+
+inline int64_t BoostExactOrderScore(int64_t score, int block = 2) {
+  int64_t floor = kExactBase + ExactBlockBonus(block) + kExactOrderBonus;
   score += kExactOrderBonus;
-  return score < kExactOrderFloor ? kExactOrderFloor : score;
+  return score < floor ? floor : score;
 }
 
 inline uint32_t LeafStructHash(const uint16_t* tokens, size_t n) {

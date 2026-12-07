@@ -56,6 +56,8 @@ local function create_search_module(text, store_mod)
   }
 
   local MAX_TOKENS_PER_TERM = 16
+  local MAX_RANK_EXACT_TOKENS = 256
+  local MAX_RANK_PREFIX_TOKENS = 64
   local MAX_EXACT_COMBINATIONS = 4096
   local MAX_COMPONENT_FRONT = 256
 
@@ -790,19 +792,23 @@ local function create_search_module(text, store_mod)
   -- -------------------------------------------------------------------------
 
   local function finalize_candidate_score(store, id, missing, extra, ordered_bonus)
+    local block = store:hot_block(id)
     local score
     if missing == 0 then
       if extra == 0 then
-        score = 50000000 + ordered_bonus
+        score = 100000000 + ordered_bonus
+        if block == 0 then score = score + 30000000
+        elseif block == 1 then score = score + 15000000 end
       else
-        score = 20000000 - extra * 500000 + ordered_bonus // 2
+        score = 30000000 - extra * 500000 + ordered_bonus // 2
+        if block == 0 then score = score + 4000000
+        elseif block == 1 then score = score + 2000000 end
       end
     else
       score = -missing * 5000000 - extra * 500000
+      if block == 0 then score = score + 4000000
+      elseif block == 1 then score = score + 2000000 end
     end
-    local block = store:hot_block(id)
-    if block == 0 then score = score + 2000000
-    elseif block == 1 then score = score + 1000000 end
     return score
   end
 
@@ -820,14 +826,19 @@ local function create_search_module(text, store_mod)
     return counts, needed
   end
 
-  local function sort_hybrid_limit(store, cands, scores, lits, limit)
+  local function sort_hybrid_limit(store, cands, scores, lits, blocks, limit,
+                                   single_term)
     local idx, freqs = {}, {}
     for i = 1, limit do
       idx[i] = i
       freqs[i] = store:hot_freq(cands[i])
     end
     table.sort(idx, function(a, b)
-      if lits then
+      if single_term and blocks then
+        local ba, bb = blocks[a], blocks[b]
+        if ba ~= bb then return ba < bb end
+      end
+      if single_term and lits then
         local la, lb = lits[a], lits[b]
         if la ~= lb then return la > lb end
       end
@@ -846,23 +857,37 @@ local function create_search_module(text, store_mod)
   --- 统一排序骨架：对前 limit 个候选打分、叠加精确结构/顺序奖励与原字形偏好后重排。
   local function rank_with_scorer(store, cands, raw, normalized, exact_ids,
                                   ordered_exact_ids, score_limit, score_fn)
-    local limit = math.min(#cands, score_limit or 500)
+    local limit = math.min(#cands, score_limit or 800)
     local q_counts, needs_literal = build_literal_query(store, raw, normalized)
     local lit_cache = store.literal_token_cache
+    local single_term = #normalized == 1
     local scores = {}
     local lits = needs_literal and {} or nil
+    local blocks = (single_term and needs_literal) and {} or nil
     for i = 1, limit do
       local id = cands[i]
+      local blk = store:hot_block(id)
       local sc = score_fn(id)
       if ordered_exact_ids and ordered_exact_ids[id] then
-        sc = boost_exact_order(sc)
+        sc = boost_exact_order(sc, blk)
       elseif exact_ids and exact_ids[id] then
-        sc = boost_exact_structure(sc)
+        sc = boost_exact_structure(sc, blk)
+      end
+      if lits then
+        local h = literal_hits(store, id, q_counts, lit_cache)
+        lits[i] = h
+        if not single_term and h > 0 then
+          local capped = h < 4 and h or 4
+          sc = sc + capped * 1500000
+        end
+      end
+      if blocks then
+        blocks[i] = blk == 0 and 0 or (blk == 1 and 1 or 2)
       end
       scores[i] = sc
-      if lits then lits[i] = literal_hits(store, id, q_counts, lit_cache) end
     end
-    return sort_hybrid_limit(store, cands, scores, lits, limit)
+    return sort_hybrid_limit(store, cands, scores, lits, blocks, limit,
+                             single_term)
   end
 
   -- Token 版与字符串版 O 模式排序 -----------------------------------------
@@ -937,15 +962,15 @@ local function create_search_module(text, store_mod)
       end
     end
     if match_macro then
-      ordered_bonus = 20000000
+      ordered_bonus = 2000000
     elseif match_macro_rev then
-      ordered_bonus = 10000000
+      ordered_bonus = 1000000
     elseif #q.seq == n_atoms then
       local seq_match = true
       for i = 1, n_atoms do
         if q.seq[i] ~= atoms[i] then seq_match = false; break end
       end
-      if seq_match then ordered_bonus = 15000000 end
+      if seq_match then ordered_bonus = 1500000 end
     end
 
     return finalize_candidate_score(store, id, missing_count, extra_count, ordered_bonus)
@@ -1001,9 +1026,9 @@ local function create_search_module(text, store_mod)
         end
       end
       if match_macro then
-        ordered_bonus = 20000000
+        ordered_bonus = 2000000
       elseif match_macro_rev then
-        ordered_bonus = 10000000
+        ordered_bonus = 1000000
       elseif #user_atomic_seq == #cand_atomic_list then
         local seq_match = true
         for i = 1, #user_atomic_seq do
@@ -1011,7 +1036,7 @@ local function create_search_module(text, store_mod)
             seq_match = false; break
           end
         end
-        if seq_match then ordered_bonus = 15000000 end
+        if seq_match then ordered_bonus = 1500000 end
       end
 
       return finalize_candidate_score(store, id, missing_count, extra_count, ordered_bonus)
@@ -1077,10 +1102,18 @@ local function create_search_module(text, store_mod)
   end
 
   local function collect_exact_structures(store, normalized, pinyin_terms)
+    local n_terms = #normalized
+    local per_term_limit = MAX_TOKENS_PER_TERM
+    if n_terms == 1 then per_term_limit = 256
+    elseif n_terms == 2 then per_term_limit = 64
+    elseif n_terms == 3 then per_term_limit = 16
+    elseif n_terms == 4 then per_term_limit = 8
+    elseif n_terms >= 5 then per_term_limit = 5 end
+
     local choices = {}
     for _, term in ipairs(normalized) do
       local tokens = expand_term_tokens(store, term, pinyin_terms,
-                                        MAX_TOKENS_PER_TERM)
+                                        per_term_limit)
       if #tokens == 0 then return {}, {} end
       choices[#choices + 1] = tokens
     end
@@ -1177,11 +1210,12 @@ local function create_search_module(text, store_mod)
 
   -- I 模式拼音→部件双重表示排序 (LEAVES / ATOMS 取高分) ---------------------
 
-  local function expand_pinyin_rank_tokens(store, term, codec, limit)
+  local function expand_pinyin_rank_tokens(store, term, codec, exact_limit,
+                                           prefix_limit)
     local out, seen = {}, {}
-    local function push(t)
+    local function push(t, cap)
       t = store:canon_token(t)
-      if not seen[t] and #out < limit then
+      if not seen[t] and #out < cap then
         seen[t] = true
         out[#out + 1] = t
       end
@@ -1190,13 +1224,30 @@ local function create_search_module(text, store_mod)
     local lower = ascii_lower(term)
     local tokens = store.py_map[lower]
     if tokens then
-      for _, t in ipairs(tokens) do push(t) end
+      for _, t in ipairs(tokens) do
+        push(t, exact_limit)
+        if #out >= exact_limit then break end
+      end
       return out
     end
+    -- 前缀模式按匹配音节轮询抽样，防止首个字母序音节占满配额。
+    local lists = {}
+    local max_len = 0
     for _, py in ipairs(codec:decode_prefix(lower)) do
       local ts = store.py_map[py]
-      if ts then
-        for _, t in ipairs(ts) do push(t) end
+      if ts and #ts > 0 then
+        lists[#lists + 1] = ts
+        if #ts > max_len then max_len = #ts end
+      end
+    end
+    for col = 1, max_len do
+      if #out >= prefix_limit then break end
+      for r = 1, #lists do
+        local t = lists[r][col]
+        if t ~= nil then
+          push(t, prefix_limit)
+          if #out >= prefix_limit then break end
+        end
       end
     end
     return out
@@ -1216,10 +1267,29 @@ local function create_search_module(text, store_mod)
     end
     if #atoms == 0 then atoms[1] = token end
     local atom_counts = {}
+    local uniq_t, uniq_c, nu = {}, {}, 0
     for _, a in ipairs(atoms) do
-      atom_counts[a] = (atom_counts[a] or 0) + 1
+      local idx = atom_counts[a]
+      if idx then
+        uniq_c[idx] = uniq_c[idx] + 1
+      else
+        nu = nu + 1
+        atom_counts[a] = nu
+        uniq_t[nu] = a
+        uniq_c[nu] = 1
+      end
     end
-    cached = { token = token, atoms = atoms, atom_counts = atom_counts }
+    cached = {
+      token = token,
+      atoms = atoms,
+      n_atoms = #atoms,
+      uniq_t = uniq_t,
+      uniq_c = uniq_c,
+      nu = nu,
+      a1 = uniq_t[1],
+      c1 = uniq_c[1],
+      sig = table.concat(atoms, "\1"),
+    }
     tok_cache[token] = cached
     return cached
   end
@@ -1232,19 +1302,49 @@ local function create_search_module(text, store_mod)
       store.token_atomics_cache = tok_cache
     end
     local tok_canon = store.tok_canon
+    local by_term = {}
     for _, term in ipairs(normalized) do
-      local tokens = expand_pinyin_rank_tokens(store, term, codec, MAX_TOKENS_PER_TERM)
-      if #tokens == 0 then return nil end
-      local alts = {}
-      for i = 1, #tokens do
-        alts[i] = get_token_alt_entry(store, tok_cache, tok_canon, tokens[i])
+      local alts = by_term[term]
+      if not alts then
+        local tokens = expand_pinyin_rank_tokens(store, term, codec,
+                                                 MAX_RANK_EXACT_TOKENS,
+                                                 MAX_RANK_PREFIX_TOKENS)
+        if #tokens == 0 then return nil end
+        local by_tok, by_a1, by_any = {}, {}, {}
+        alts = { by_tok = by_tok, by_a1 = by_a1, by_any = by_any }
+        for i = 1, #tokens do
+          local entry = get_token_alt_entry(store, tok_cache, tok_canon,
+                                            tokens[i])
+          alts[i] = entry
+          if not by_tok[entry.token] then
+            by_tok[entry.token] = i
+          end
+          local a1 = entry.a1
+          local list1 = by_a1[a1]
+          if not list1 then
+            by_a1[a1] = { entry }
+          else
+            list1[#list1 + 1] = entry
+          end
+          local uniq_t = entry.uniq_t
+          for k = 1, entry.nu do
+            local ut = uniq_t[k]
+            local list_any = by_any[ut]
+            if not list_any then
+              by_any[ut] = { entry }
+            else
+              list_any[#list_any + 1] = entry
+            end
+          end
+        end
+        by_term[term] = alts
       end
       out[#out + 1] = alts
     end
     return out
   end
 
-  -- 复用调用方传入的 scratch 缓冲表，避免 500×2 轮评分产生上千次短命表 GC。
+  -- 复用调用方传入的 scratch 缓冲表；使用 by_a1 倒排筛选 + 小规模回溯求最优多音节匹配。
   local function score_pinyin_candidate(store, id, alternatives, top, scratch, tok_canon)
     local src = top and store:leaves(id) or store:atomics(id)
     local rep = scratch.rep
@@ -1285,123 +1385,253 @@ local function create_search_module(text, store_mod)
       end
     end
 
-    local req = scratch.req
-    local touched_r = scratch.touched_r
-    local chosen = scratch.chosen
-    local nr, chosen_n = 0, 0
+    local n_terms = #alternatives
+    local cand_opts = scratch.cand_opts
+    local single_choice = true
     local aborted = false
 
-    for aidx = 1, #alternatives do
+    for aidx = 1, n_terms do
       local alts = alternatives[aidx]
-      local chosen_alt
-      local chosen_size = -1
-      local fallback_alt, fallback_overlap = nil, -1
-      for j = 1, #alts do
-        local alt = alts[j]
-        local overlap, fit = 0, true
-        if top then
-          local have = avail[alt.token] or 0
-          overlap = have > 0 and 1 or 0
-          fit = have > 0
-        else
-          for t, need in pairs(alt.atom_counts) do
-            local have = avail[t] or 0
-            overlap = overlap + (need < have and need or have)
-            if have < need then fit = false end
-          end
-        end
-        if fit then
-          if top then
-            chosen_alt = alt
-            break
-          end
-          local sz = #alt.atoms
-          if sz > chosen_size then
-            chosen_alt = alt
-            chosen_size = sz
-          end
-        elseif overlap > fallback_overlap then
-          fallback_alt, fallback_overlap = alt, overlap
-        end
+      local opts = cand_opts[aidx]
+      if not opts then
+        opts = {}
+        cand_opts[aidx] = opts
       end
-      chosen_alt = chosen_alt or fallback_alt
-      if not chosen_alt then aborted = true; break end
-
+      local opt_n = 0
       if top then
-        local t = chosen_alt.token
-        local prev = req[t]
-        if prev then
-          req[t] = prev + 1
-        else
-          req[t] = 1
-          nr = nr + 1
-          touched_r[nr] = t
-        end
-        chosen_n = chosen_n + 1
-        chosen[chosen_n] = t
-        local av = avail[t]
-        if av and av > 0 then avail[t] = av - 1 end
-      else
-        local atoms = chosen_alt.atoms
-        for j = 1, #atoms do
-          local t = atoms[j]
-          local prev = req[t]
-          if prev then
-            req[t] = prev + 1
-          else
-            req[t] = 1
-            nr = nr + 1
-            touched_r[nr] = t
+        local by_tok = alts.by_tok
+        local seen_tok = scratch.seen_sig
+        for ri = 1, rep_n do
+          local t = rep[ri]
+          if not seen_tok[t] then
+            local pos = by_tok[t]
+            if pos then
+              seen_tok[t] = true
+              opt_n = opt_n + 1
+              opts[opt_n] = alts[pos]
+            end
           end
-          chosen_n = chosen_n + 1
-          chosen[chosen_n] = t
-          local av = avail[t]
-          if av and av > 0 then avail[t] = av - 1 end
+        end
+        for k = 1, opt_n do seen_tok[opts[k].token] = nil end
+        for k = opt_n + 1, #opts do opts[k] = nil end
+        if opt_n == 0 then
+          if not alts[1] then aborted = true; break end
+          opt_n = 1
+          opts[1] = alts[1]
+        elseif opt_n > 1 then
+          table.sort(opts, function(a, b)
+            return by_tok[a.token] < by_tok[b.token]
+          end)
+        end
+      else
+        local by_a1 = alts.by_a1
+        local seen_sig = scratch.seen_sig
+        local sigs = scratch.sigs
+        local n_sigs = 0
+        for ci = 1, nc do
+          local list = by_a1[touched_c[ci]]
+          if list then
+            for j = 1, #list do
+              local alt = list[j]
+              local sig = alt.sig
+              if not seen_sig[sig] and (counts[alt.a1] or 0) >= alt.c1 then
+                local uniq_t, uniq_c, nu = alt.uniq_t, alt.uniq_c, alt.nu
+                local fit = true
+                for k = 2, nu do
+                  if (counts[uniq_t[k]] or 0) < uniq_c[k] then
+                    fit = false; break
+                  end
+                end
+                if fit then
+                  seen_sig[sig] = true
+                  n_sigs = n_sigs + 1
+                  sigs[n_sigs] = sig
+                  opt_n = opt_n + 1
+                  opts[opt_n] = alt
+                end
+              end
+            end
+          end
+        end
+        for k = 1, n_sigs do seen_sig[sigs[k]] = nil end
+        if opt_n == 0 then
+          local by_any = alts.by_any
+          local checked = scratch.checked
+          local chk_n = 0
+          local fb, fb_ov, fb_sz = alts[1], 0, 0x7FFFFFFF
+          for ci = 1, nc do
+            local list = by_any[touched_c[ci]]
+            if list then
+              for j = 1, #list do
+                local alt = list[j]
+                if not checked[alt] then
+                  checked[alt] = true
+                  chk_n = chk_n + 1
+                  scratch.chk_list[chk_n] = alt
+                  local uniq_t, uniq_c, nu = alt.uniq_t, alt.uniq_c, alt.nu
+                  local overlap = 0
+                  for k = 1, nu do
+                    local need = uniq_c[k]
+                    local have = counts[uniq_t[k]] or 0
+                    overlap = overlap + (need < have and need or have)
+                  end
+                  local sz = alt.n_atoms
+                  if overlap > fb_ov or (overlap == fb_ov and sz < fb_sz) then
+                    fb, fb_ov, fb_sz = alt, overlap, sz
+                  end
+                end
+              end
+            end
+          end
+          for k = 1, chk_n do checked[scratch.chk_list[k]] = nil end
+          for k = opt_n + 1, #opts do opts[k] = nil end
+          if not fb then aborted = true; break end
+          opt_n = 1
+          opts[1] = fb
+        else
+          for k = opt_n + 1, #opts do opts[k] = nil end
+          if opt_n > 1 then
+            -- 优先尝试消耗原子更多的部件，让合法大图元先命中再剪枝。
+            table.sort(opts, function(a, b)
+              return a.n_atoms > b.n_atoms
+            end)
+          end
         end
       end
+      opts._n = opt_n
+      if opt_n > 1 then single_choice = false end
     end
 
     if aborted then
       for i = 1, nc do local k = touched_c[i]; counts[k] = nil; avail[k] = nil end
-      for i = 1, nr do req[touched_r[i]] = nil end
       return nil
     end
 
-    local missing, extra = 0, 0
-    for i = 1, nr do
-      local t = touched_r[i]
-      local need = req[t]
-      local have = counts[t] or 0
-      if have < need then missing = missing + need - have end
-    end
-    for i = 1, nc do
-      local t = touched_c[i]
-      local have = counts[t]
-      local need = req[t] or 0
-      if have > need then extra = extra + have - need end
-      counts[t] = nil
-      avail[t] = nil
-    end
-    for i = 1, nr do req[touched_r[i]] = nil end
+    local req = scratch.req
+    local touched_r = scratch.touched_r
+    local chosen = scratch.chosen
 
-    local bonus = 0
-    if chosen_n == rep_n then
-      local same_order = true
-      for i = 1, rep_n do
-        if chosen[i] ~= rep[i] then same_order = false; break end
-      end
-      if same_order then
-        bonus = top and 20000000 or 15000000
-      elseif top then
-        local reverse_order = true
-        for i = 1, rep_n do
-          if chosen[i] ~= rep[rep_n - i + 1] then reverse_order = false; break end
+    local function eval_picks(picks)
+      local nr, chosen_n = 0, 0
+      for aidx = 1, n_terms do
+        local alt = picks[aidx]
+        if top then
+          local t = alt.token
+          local prev = req[t]
+          if prev then req[t] = prev + 1
+          else req[t] = 1; nr = nr + 1; touched_r[nr] = t end
+          chosen_n = chosen_n + 1
+          chosen[chosen_n] = t
+        else
+          local atoms = alt.atoms
+          for j = 1, #atoms do
+            local t = atoms[j]
+            local prev = req[t]
+            if prev then req[t] = prev + 1
+            else req[t] = 1; nr = nr + 1; touched_r[nr] = t end
+            chosen_n = chosen_n + 1
+            chosen[chosen_n] = t
+          end
         end
-        if reverse_order then bonus = 10000000 end
       end
+      local missing, extra = 0, 0
+      for i = 1, nr do
+        local t = touched_r[i]
+        local need = req[t]
+        local have = counts[t] or 0
+        if have < need then missing = missing + need - have end
+      end
+      for i = 1, nc do
+        local t = touched_c[i]
+        local have = counts[t]
+        local need = req[t] or 0
+        if have > need then extra = extra + have - need end
+      end
+      for i = 1, nr do req[touched_r[i]] = nil end
+
+      local bonus = 0
+      if chosen_n == rep_n then
+        local same_order = true
+        for i = 1, rep_n do
+          if chosen[i] ~= rep[i] then same_order = false; break end
+        end
+        if same_order then
+          bonus = top and 2000000 or 1500000
+        elseif top then
+          local reverse_order = true
+          for i = 1, rep_n do
+            if chosen[i] ~= rep[rep_n - i + 1] then reverse_order = false; break end
+          end
+          if reverse_order then bonus = 1000000 end
+        end
+      end
+      return finalize_candidate_score(store, id, missing, extra, bonus), missing
     end
 
-    return finalize_candidate_score(store, id, missing, extra, bonus)
+    local best_score
+    if single_choice then
+      local picks = scratch.picks
+      for i = 1, n_terms do picks[i] = cand_opts[i][1] end
+      best_score = eval_picks(picks)
+    else
+      local picks = scratch.picks
+      local best_missing = 0x7FFFFFFF
+      local evals = 0
+      local function dfs(aidx, cur_missing)
+        if evals >= 48 then return end
+        if best_missing == 0 and cur_missing > 0 then return end
+        if aidx > n_terms then
+          evals = evals + 1
+          local sc, mis = eval_picks(picks)
+          if not best_score or mis < best_missing
+             or (mis == best_missing and sc > best_score) then
+            best_score = sc
+            best_missing = mis
+          end
+          return
+        end
+        local opts = cand_opts[aidx]
+        local n_opts = opts._n
+        for i = 1, n_opts do
+          local alt = opts[i]
+          picks[aidx] = alt
+          local add_missing = 0
+          if top then
+            local t = alt.token
+            local av = avail[t] or 0
+            if av > 0 then
+              avail[t] = av - 1
+            else
+              add_missing = 1
+              avail[t] = -1
+            end
+            dfs(aidx + 1, cur_missing + add_missing)
+            avail[t] = av
+          else
+            local uniq_t, uniq_c, nu = alt.uniq_t, alt.uniq_c, alt.nu
+            for k = 1, nu do
+              local t = uniq_t[k]
+              local av = avail[t] or 0
+              local need = uniq_c[k]
+              if av < need then
+                add_missing = add_missing + (av > 0 and (need - av) or need)
+              end
+              avail[t] = av - need
+            end
+            dfs(aidx + 1, cur_missing + add_missing)
+            for k = 1, nu do
+              local t = uniq_t[k]
+              avail[t] = (avail[t] or 0) + uniq_c[k]
+            end
+          end
+          if evals >= 48 then break end
+        end
+      end
+      dfs(1, 0)
+    end
+
+    for i = 1, nc do local k = touched_c[i]; counts[k] = nil; avail[k] = nil end
+    return best_score
   end
 
   local function rank_hybrid_pinyin(store, cands, normalized, raw, codec,
@@ -1420,6 +1650,12 @@ local function create_search_module(text, store_mod)
       chosen = {},
       touched_c = {},
       touched_r = {},
+      cand_opts = {},
+      picks = {},
+      seen_sig = {},
+      sigs = {},
+      checked = {},
+      chk_list = {},
     }
     local tok_canon = store.tok_canon
     return rank_with_scorer(store, cands, raw, normalized, exact_ids,
@@ -1437,23 +1673,38 @@ local function create_search_module(text, store_mod)
   end
 
   local function collect_component_front(store, normalized, disabled_blocks)
-    local out = {}
     if #normalized ~= 1 or not is_ascii_alpha_only(normalized[1]) then
-      return out
+      return {}
     end
     local tokens = store.py_map[ascii_lower(normalized[1])]
-    if not tokens then return out end
+    if not tokens then return {} end
+    local basic_ext_a, other_blk = {}, {}
     local seen = {}
     for _, t in ipairs(tokens) do
       local cp = store:token_cp_of(t)
       local id = cp ~= 0 and store:id_of_cp(cp) or INVALID_ID
       if id ~= INVALID_ID and not seen[id] then
         seen[id] = true
-        if not (disabled_blocks and disabled_blocks[store:hot_block(id)]) then
-          out[#out + 1] = id
-          if #out >= MAX_COMPONENT_FRONT then break end
+        local blk = store:hot_block(id)
+        if not (disabled_blocks and disabled_blocks[blk]) then
+          if blk <= 1 then
+            basic_ext_a[#basic_ext_a + 1] = id
+          else
+            other_blk[#other_blk + 1] = id
+          end
         end
       end
+    end
+    local out = basic_ext_a
+    if #out < MAX_COMPONENT_FRONT then
+      for i = 1, #other_blk do
+        out[#out + 1] = other_blk[i]
+        if #out >= MAX_COMPONENT_FRONT then break end
+      end
+    elseif #out > MAX_COMPONENT_FRONT then
+      local trimmed = {}
+      for i = 1, MAX_COMPONENT_FRONT do trimmed[i] = out[i] end
+      out = trimmed
     end
     return out
   end
@@ -1559,12 +1810,33 @@ local function create_search_module(text, store_mod)
       if #entries == 1 then
         cands = store:head_ids(entries[1])
       else
+        -- 多 entry（如单拼音字或前缀多拼音）：轮询分批采集头部高频字，防止首音节独霸前排。
         cands = {}
         local seen = {}
-        for _, e in ipairs(entries) do
-          for _, id in ipairs(store:head_ids(e)) do
-            if not seen[id] then seen[id] = true; cands[#cands + 1] = id end
+        local heads = {}
+        local max_h = 0
+        for i = 1, #entries do
+          local h = store:head_ids(entries[i])
+          heads[i] = h
+          if #h > max_h then max_h = #h end
+        end
+        local step = 16
+        local cap = math.max(max_results * 16, 1200)
+        for off = 1, max_h, step do
+          for i = 1, #heads do
+            local h = heads[i]
+            local hi = math.min(#h, off + step - 1)
+            for j = off, hi do
+              local id = h[j]
+              if not seen[id] then
+                seen[id] = true
+                cands[#cands + 1] = id
+                if #cands >= cap then break end
+              end
+            end
+            if #cands >= cap then break end
           end
+          if #cands >= cap then break end
         end
       end
     else
@@ -1573,7 +1845,7 @@ local function create_search_module(text, store_mod)
 
     cands = filter_blocks(store, cands, disabled_blocks)
     cands = remove_excluded(store, exclude_entries, cands)
-    local keep_k = max_results > 500 and max_results or 500
+    local keep_k = max_results > 600 and max_results or 600
     if #order >= 2 and #cands > keep_k then
       cands = top_k_by_freq(store, cands, keep_k)
     end
@@ -1595,7 +1867,7 @@ local function create_search_module(text, store_mod)
     end
     local exact_count = 0
     for _ in pairs(exact_set) do exact_count = exact_count + 1 end
-    local score_limit = exact_count > 0 and math.min(#cands, 500 + exact_count) or 500
+    local score_limit = exact_count > 0 and math.min(#cands, 600 + exact_count) or 600
     local ordered_arg = (ordered_exact and next(ordered_exact) ~= nil) and ordered_exact or nil
 
     if pinyin_terms then
