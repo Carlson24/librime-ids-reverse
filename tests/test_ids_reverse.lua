@@ -188,6 +188,23 @@ ok(utf8.char(store:cp_of_id(search("huohuohuo")[1])) == "焱",
 local shuis = search("shuishuishui")
 local miao_index = index_of(shuis, "淼")
 ok(miao_index ~= nil and miao_index <= 2, "I shuishuishui 淼 进入前二")
+local binghuohuo = search("binghuohuo")
+ok(utf8.char(store:cp_of_id(binghuohuo[1])) == "痰",
+   "I binghuohuo 首选 痰")
+local flypy_bkhoho = search("bkhoho", flypy)
+ok(utf8.char(store:cp_of_id(flypy_bkhoho[1])) == "痰",
+   "I flypy bkhoho 首选 痰")
+ok(utf8.char(store:cp_of_id(search("bingyan")[1])) == "痰",
+   "I bingyan 首选 痰")
+ok(utf8.char(store:cp_of_id(search("bkyj", flypy)[1])) == "痰",
+   "I flypy bkyj 首选 痰")
+ok(utf8.char(store:cp_of_id(search("yjhoho", flypy)[1])) == "谈",
+   "I flypy yjhoho 首选 谈")
+local yanwu_pos = index_of(search("yanwu"), "误")
+ok(yanwu_pos ~= nil and yanwu_pos <= 5, "I yanwu 误 进入前五")
+ok(utf8.char(store:cp_of_id(search("yi")[1])) == "一", "I yi 首选 一")
+ok(utf8.char(store:cp_of_id(search("bing")[1])) == "疒", "I bing 首选 疒")
+ok(utf8.char(store:cp_of_id(search("huoyue")[1])) == "烁", "I huoyue 首选 烁")
 ok(#search("m") > 0, "I 前缀 m 非空")
 ok(#search("sh") > 0, "I 前缀 sh 非空")
 ok(#search("木口") == 0, "I 模式不支持汉字部件输入")
@@ -248,6 +265,20 @@ ok(o_yan_pos ~= nil and
    "O 讠 优先原始字形 计")
 local he_ids = hybrid({ "人", "一", "口" })
 ok(utf8.char(store:cp_of_id(he_ids[1])) == "合", "O 人一口 首选 合")
+ok(utf8.char(store:cp_of_id(hybrid({ "木", "木", "口" })[1])) == "啉",
+   "O 木木口 首选基本区 啉")
+ok(utf8.char(store:cp_of_id(hybrid({ "水", "少" })[1])) == "沙",
+   "O 水少 首选 沙")
+ok(utf8.char(store:cp_of_id(hybrid({ "手", "分" })[1])) == "扮",
+   "O 手分 首选 扮")
+local renmu_pos = index_of(hybrid({ "人", "木" }), "休")
+ok(renmu_pos ~= nil and renmu_pos <= 2, "O 人木 休 进入前二")
+ok(utf8.char(store:cp_of_id(hybrid({ "丝", "少" })[1])) == "纱",
+   "O 丝少 首选 纱")
+ok(utf8.char(store:cp_of_id(hybrid({ "口", "丝" })[1])) == "咝",
+   "O 口丝 首选 咝")
+local you_leaves = store:leaves(store:id_of_cp(utf8.codepoint("由")))
+ok(#you_leaves == 2, "由 叶子不含切片标记噪声")
 
 -- 逆波兰后缀表达式
 local sen_minus = hybrid({ "森", "木", "-" })
@@ -365,5 +396,100 @@ ok(not I.shorten_last_component_char(layer),
 layer = { components = { "木口" }, codes = { "mukou" } }
 ok(not I.shorten_last_component_char(layer),
    "component/code 不一致时不逐字回退")
+
+-- 部件顺序与连续子树约束回归测试
+local siyan_ids = search("siyan")
+local siyan_46d0 = index_of(siyan_ids, "䛐")
+local siyan_5b4c = index_of(siyan_ids, "孌")
+local siyan_9fbb = index_of(siyan_ids, "龻")
+ok(siyan_46d0 ~= nil and (siyan_5b4c == nil or siyan_46d0 < siyan_5b4c)
+   and (siyan_9fbb == nil or siyan_46d0 < siyan_9fbb),
+   "I siyan 精确正序 䛐 排在跨结构拼合 孌/龻 之前")
+
+local mu_kou = hybrid({ "木", "口" })
+local mk_zhi = index_of(mu_kou, "枳")
+local mk_bao = index_of(mu_kou, "保")
+ok(mk_zhi ~= nil and (mk_bao == nil or mk_zhi < mk_bao),
+   "O 木口 超集正序前缀 枳 排在逆序 保 之前")
+
+local kou_mu = hybrid({ "口", "木" })
+local km_lin = index_of(kou_mu, "啉")
+local km_zhi = index_of(kou_mu, "枳")
+ok(km_lin ~= nil and (km_zhi == nil or km_lin < km_zhi),
+   "O 口木 超集正序前缀 啉 排在逆序 枳 之前")
+
+local kou_ren_mu = hybrid({ "口", "人", "木" })
+ok(utf8.char(store:cp_of_id(kou_ren_mu[1])) == "咻",
+   "O 口人木 原子顺序完全匹配首选 咻")
+local ren_mu_kou = hybrid({ "人", "木", "口" })
+ok(utf8.char(store:cp_of_id(ren_mu_kou[1])) == "保",
+   "O 人木口 常见基本字首选 保")
+
+-- 𰁜 -> 亦 归一化（蛮/变/恋 等常用字可正常用“亦/yi”检出）
+ok(utf8.char(store:cp_of_id(search("yichong")[1])) == "蛮",
+   "I yichong 首选 蛮")
+ok(utf8.char(store:cp_of_id(hybrid({ "亦", "虫" })[1])) == "蛮",
+   "O 亦虫 首选 蛮")
+local yiyou_pos = index_of(search("yiyou"), "变")
+ok(yiyou_pos ~= nil and yiyou_pos <= 5, "I yiyou 前排包含 变")
+ok(utf8.char(store:cp_of_id(search("yixin")[1])) == "恋",
+   "I yixin 首选 恋")
+
+ok(store.id_sorted_by_freq == true, "IDS4 头部标志启用按频降序 id")
+local mono_ok = true
+for check_id = 0, math.min(store.num_chars - 2, 2000) do
+  if store:hot_freq(check_id) < store:hot_freq(check_id + 1) then
+    mono_ok = false
+    break
+  end
+end
+ok(mono_ok, "前 2000 个 id 频次单调非增")
+
+local no_ext_bc = { [2] = true, [3] = true }
+local blk_filtered = I.search_hybrid(store, { "人", "木" }, full, 60, no_ext_bc)
+ok(#blk_filtered > 0, "禁用扩B/扩C后 O 人木 仍有候选")
+local blk_clean = true
+for _, id in ipairs(blk_filtered) do
+  if no_ext_bc[store:hot_block(id)] then
+    blk_clean = false
+    break
+  end
+end
+ok(blk_clean, "提前截断路径不泄露已禁用分区汉字")
+
+local excl_hit = I.search_hybrid(store, { "木", "木", "口!" }, full, 60, nil)
+local excl_set = {}
+for _, id in ipairs(excl_hit) do excl_set[utf8.char(store:cp_of_id(id))] = true end
+ok(not excl_set["啉"], "提前截断路径与排除操作符(!)一致")
+
+-- 方案 A 兼容拆法（ALT_TREES）与 150 候选上限回归测试
+ok(I.load_config({}).max_results == 150, "Lua 默认 max_results 为 150")
+ok(#(store:alt_trees(store:id_of_cp(utf8.codepoint("束")))) >= 1,
+   "束 存在 ALT_TREES 兼容拆法")
+
+local mukz_150 = I.search_components(store, "mukz", 150, flypy, nil)
+local pos_xing = index_of(mukz_150, "杏")
+local pos_dai = index_of(mukz_150, "呆")
+local pos_shu = index_of(mukz_150, "束")
+local pos_exta = index_of(mukz_150, "㕲")
+ok(pos_shu ~= nil and pos_xing ~= nil and pos_dai ~= nil
+   and pos_xing < pos_shu and pos_dai < pos_shu
+   and (pos_exta == nil or pos_shu < pos_exta),
+   "I flypy mukz 兼容拆法 束 排在基本区主拆法 杏/呆 后且先于扩A 㕲")
+
+local omk = I.search_hybrid(store, { "木", "口" }, full, 150, nil)
+local omk_shu = index_of(omk, "束")
+local omk_xing = index_of(omk, "杏")
+ok(omk_shu ~= nil and omk_xing ~= nil and omk_xing < omk_shu and omk_shu <= 20,
+   "O 木口 兼容拆法 束 进入前排精确层且位于主拆法 杏 之后")
+
+local kzhc_150 = I.search_components(store, "kzhc", 150, flypy, nil)
+local pos_kzhc = index_of(kzhc_150, "𡀱")
+local pos_hao = index_of(kzhc_150, "號")
+ok(pos_kzhc ~= nil and pos_hao ~= nil and pos_kzhc < pos_hao,
+   "I flypy kzhc 兼容拆法 𡀱 排在超集 號 之前")
+
+local uiui = I.search_components(store, "uiyi", 150, flypy, nil)
+ok(#uiui > 60 and #uiui <= 150, "高碰撞 2 音节 I uiyi 在 150 上限下可输出超过 60 个候选")
 
 print(string.format("全部通过：%d 项", passed))

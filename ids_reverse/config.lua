@@ -43,7 +43,7 @@ local function create_config_module(text, store_mod, codec_mod)
       variant_trigger = "/",
       variant_replace_key = "Shift+V",
       ids_commit_key = "Control+Shift+I",
-      max_results = 60,
+      max_results = 150,
       show_pinyin = true,
       show_ids = true,
       show_unicode = true,
@@ -129,7 +129,7 @@ local function create_config_module(text, store_mod, codec_mod)
 
     if cfg.variant_trigger == "" then cfg.variant_trigger = "/" end
     if cfg.variant_replace_key == "" then cfg.variant_replace_key = "Shift+V" end
-    if cfg.max_results <= 0 then cfg.max_results = 60 end
+    if cfg.max_results <= 0 then cfg.max_results = 150 end
 
     local switches = conf:get_list("switches")
     for i = 0, config_list_size(switches) - 1 do

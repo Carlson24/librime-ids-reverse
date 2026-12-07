@@ -166,7 +166,7 @@ void LoadReverseConfig(const rime::Ticket& ticket,
   if (config->variant_replace_key.empty())
     config->variant_replace_key = "Shift+V";
   if (config->max_results <= 0)
-    config->max_results = 60;
+    config->max_results = 150;
 
   bool v;
   if (conf->GetBool(ns + "/show_pinyin", &v))

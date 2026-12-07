@@ -70,23 +70,56 @@ end
 M.NO_TOKEN = 0xFFFF
 M.INVALID_ID = 0xFFFFFFFF
 
--- 精确结构 / 精确顺序的排序加分与保底分数（与 C++ 引擎保持一致）。
-M.EXACT_STRUCTURE_BONUS = 20000000
-M.EXACT_STRUCTURE_FLOOR = 70000000
-M.EXACT_ORDER_BONUS = 40000000
-M.EXACT_ORDER_FLOOR = 90000000
+-- 精确结构 / 精确顺序的排序加分与分块保底分数（与 C++ 引擎保持一致）。
+M.EXACT_BASE = 100000000
+M.EXACT_BLOCK0_BONUS = 30000000
+M.EXACT_BLOCK1_BONUS = 15000000
+M.EXACT_STRUCTURE_BONUS = 2000000
+M.EXACT_STRUCTURE_FLOOR = 102000000
+M.EXACT_ORDER_BONUS = 4000000
+M.EXACT_ORDER_FLOOR = 104000000
 
---- 为满足精确部件结构（不计顺序）的候选施加加权。
-function M.boost_exact_structure(score)
+function M.exact_block_bonus(block)
+  if block == 0 then return M.EXACT_BLOCK0_BONUS end
+  if block == 1 then return M.EXACT_BLOCK1_BONUS end
+  return 0
+end
+
+--- 为满足精确部件结构（不计顺序）的候选施加加权，并按分区保底。
+function M.boost_exact_structure(score, block)
+  local floor = M.EXACT_BASE + M.exact_block_bonus(block) + M.EXACT_STRUCTURE_BONUS
   score = score + M.EXACT_STRUCTURE_BONUS
-  if score < M.EXACT_STRUCTURE_FLOOR then score = M.EXACT_STRUCTURE_FLOOR end
+  if score < floor then score = floor end
   return score
 end
 
---- 为满足精确部件顺序的候选施加更高加权。
-function M.boost_exact_order(score)
+--- 为满足精确部件顺序的候选施加更高加权，并按分区保底。
+function M.boost_exact_order(score, block)
+  local floor = M.EXACT_BASE + M.exact_block_bonus(block) + M.EXACT_ORDER_BONUS
   score = score + M.EXACT_ORDER_BONUS
-  if score < M.EXACT_ORDER_FLOOR then score = M.EXACT_ORDER_FLOOR end
+  if score < floor then score = floor end
+  return score
+end
+
+M.EXACT_ALT_PENALTY = 6000000
+M.EXACT_ALT_STRUCTURE_BONUS = 1000000
+M.EXACT_ALT_ORDER_BONUS = 2000000
+
+--- 为兼容拆法精确结构命中施加加权（严格低于同分区主拆法精确层）。
+function M.boost_alt_exact_structure(score, block)
+  local floor = M.EXACT_BASE + M.exact_block_bonus(block)
+              - M.EXACT_ALT_PENALTY + M.EXACT_ALT_STRUCTURE_BONUS
+  score = score + M.EXACT_ALT_STRUCTURE_BONUS
+  if score < floor then score = floor end
+  return score
+end
+
+--- 为兼容拆法精确顺序命中施加更高加权（严格低于同分区主拆法精确层）。
+function M.boost_alt_exact_order(score, block)
+  local floor = M.EXACT_BASE + M.exact_block_bonus(block)
+              - M.EXACT_ALT_PENALTY + M.EXACT_ALT_ORDER_BONUS
+  score = score + M.EXACT_ALT_ORDER_BONUS
+  if score < floor then score = floor end
   return score
 end
 
@@ -269,10 +302,10 @@ M.CANON_MAP = {
   ["衤"] = "⺭", ["衣"] = "⺭", ["⺭"] = "⺭", ["𧘇"] = "⺭", ["釒"] = "⻐",
   ["金"] = "⻐", ["钅"] = "⻐", ["⻐"] = "⻐", ["⻑"] = "⻐", ["飠"] = "⻠",
   ["食"] = "⻠", ["饣"] = "⻠", ["⻠"] = "⻠", ["⻡"] = "⻠", ["𩙿"] = "⻠",
-  ["糹"] = "⺰", ["糸"] = "⺰", ["纟"] = "⺰", ["⺰"] = "⺰", ["⺱"] = "⺰",
+  ["糹"] = "⺰", ["糸"] = "⺰", ["纟"] = "⺰", ["⺰"] = "⺰", ["⺱"] = "⺰", ["丝"] = "⺰",
   ["犭"] = "⺲", ["犬"] = "⺲", ["⺲"] = "⺲", ["辶"] = "⻌", ["辵"] = "⻌",
   ["⻌"] = "⻌", ["⻍"] = "⻌", ["阝"] = "⻖", ["阜"] = "⻖", ["邑"] = "⻖",
-  ["⻖"] = "⻖", ["⻗"] = "⻖", ["王"] = "⺩", ["⺩"] = "⺩", ["𤣩"] = "⺩",
+  ["⻖"] = "⻖", ["⻏"] = "⻖", ["雨"] = "雨", ["⻗"] = "雨", ["王"] = "⺩", ["⺩"] = "⺩", ["𤣩"] = "⺩",
   ["玉"] = "⺩", ["⺆"] = "冂", ["冂"] = "冂", ["攵"] = "⺙", ["攴"] = "⺙",
   ["⺙"] = "⺙", ["耂"] = "⺹", ["老"] = "⺹", ["⺹"] = "⺹", ["足"] = "⻊",
   ["⻊"] = "⻊", ["𧾷"] = "⻊", ["四"] = "⺫", ["罒"] = "⺫", ["网"] = "⺫",
@@ -286,6 +319,7 @@ M.CANON_MAP = {
   ["贝"] = "贝", ["頁"] = "页", ["页"] = "页", ["風"] = "风", ["风"] = "风",
   ["飛"] = "飞", ["飞"] = "飞", ["黽"] = "黾", ["黾"] = "黾", ["齊"] = "齐",
   ["齐"] = "齐", ["齒"] = "齿", ["齿"] = "齿", ["長"] = "长", ["长"] = "长",
+  ["亦"] = "亦", ["𰁜"] = "亦",
   ["撇"] = "㇒", ["丿"] = "㇒", ["㇒"] = "㇒", ["横"] = "㇐", ["一"] = "㇐",
   ["㇐"] = "㇐", ["竖"] = "㇑", ["丨"] = "㇑", ["㇑"] = "㇑", ["点"] = "㇔",
   ["丶"] = "㇔", ["㇔"] = "㇔", ["捺"] = "㇏", ["乀"] = "㇏", ["乁"] = "㇏",

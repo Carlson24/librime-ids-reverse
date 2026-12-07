@@ -40,7 +40,7 @@ struct ReverseConfig {
   std::string variant_replace_key = "Shift+V";
   // 上屏当前高亮候选的 IDS 结构；留空关闭。
   std::string ids_commit_key = "Control+Shift+I";
-  int max_results = 60;
+  int max_results = 150;
   bool show_pinyin = true;
   bool show_ids = true;
   bool show_unicode = true;
