@@ -180,6 +180,9 @@ def dump_ids4(bin_path, output_path=None, sample_count=None):
 
 
 if __name__ == '__main__':
-    bin_file = sys.argv[1] if len(sys.argv) > 1 else 'ids_data.bin'
+    data_dir = os.environ.get("IDS_REVERSE_DATA_DIR") or os.path.normpath(
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data"))
+    bin_file = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+        data_dir, 'ids_data.bin')
     out_file = sys.argv[2] if len(sys.argv) > 2 else 'ids_data_dumped.txt'
     dump_ids4(bin_file, out_file)

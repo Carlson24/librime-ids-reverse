@@ -525,11 +525,11 @@ Lua 版仍然使用 Python 生成器，或直接复用 C++ 部署任务产出的
 `ids_data.bin`。
 
 ```sh
-cd plugins/ids-reverse/data
-python3 generate_data_v4.py    # 依赖 pypinyin
+cd plugins/ids-reverse
+python3 tools/generate_data_v4.py    # 依赖 pypinyin
 ```
 
-生成器会读取：
+生成器会读取 `data/` 下的：
 
 - `IDS_raw.TXT`
 - `ids_zitools.txt`
@@ -539,7 +539,7 @@ python3 generate_data_v4.py    # 依赖 pypinyin
 - `ids_variants.txt`（异体字表，`原始汉字\t异体字（空格分隔）`）
 - `wanxiang_charset.dict.yaml`（可选的本地字符集来源，不存在则跳过）
 
-产出 `ids_data.bin`（IDS4 v4，约 15.7MB）。该文件被 `.gitignore` 忽略，需要本地生成或从发布包获取。
+产出 `data/ids_data.bin`（IDS4 v4，约 15.7MB）。该文件被 `.gitignore` 忽略，需要本地生成或从发布包获取。
 
 > IDS4 v4 与 v3/v2/v1、旧 IDS3 数据文件不兼容。升级插件后必须重新生成 `ids_data.bin`；
 > 读取到旧版本号时会直接加载失败。
@@ -553,7 +553,7 @@ plugins/ids-reverse/tests/compare_data_builder.sh build/plugins/ids-reverse/ids_
 数据检查：
 
 ```sh
-python3 dump_ids_v4.py ids_data.bin
+python3 tools/dump_ids_v4.py data/ids_data.bin
 ```
 
 ### GitHub Actions 自动生成并发布
@@ -718,4 +718,4 @@ IDS4 开发机基准（1,278 条单部件/双部件/加减查询混合，含冷�
   `ids_info.bin` / `ids_info_idx.bin`，也不再需要 Lua 组件。
 - `ids_search.lua` 与 `ids_page_processor.lua` 为历史文件，不再与 IDS4 磁盘格式对应
   （`ids_page_processor.lua` 仍可用于翻页键处理）。
-- `data/ids_custom.txt` 是可选的自定义读音/禁用分区示例，默认不启用任何规则。
+- `examples/ids_custom.txt` 是可选的自定义读音/禁用分区示例，默认不启用任何规则。

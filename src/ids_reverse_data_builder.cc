@@ -1,7 +1,7 @@
 //
 // ids_reverse_data_builder.cc — 部署期 IDS4 数据生成器。
 //
-// 这是 data/generate_data_v4.py 的 C++ 移植。目标是与 Python 版本逐字节
+// 这是 tools/generate_data_v4.py 的 C++ 移植。目标是与 Python 版本逐字节
 // 一致；tests/compare_data_builder.sh 负责对拍。
 //
 #include "ids_reverse_data_builder.h"

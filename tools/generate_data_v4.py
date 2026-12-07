@@ -13,14 +13,23 @@ import collections
 import unicodedata
 import pypinyin
 
-BABELSTONE_IDS_PATH = "IDS_raw.TXT"
-ZITOOLS_LV2_PATH = "ids_zitools.txt"
-ZITOOLS_LV1_PATH = "ids_lv1.txt"
-EQUIVALENT_UNIFIED_PATH = "EquivalentUnifiedIdeograph.txt"
-CHARSET_PATH = "wanxiang_charset.dict.yaml"
-VARIANTS_PATH = "ids_variants.txt"
-OUTPUT_INDEX = "ids_index.txt"
-OUTPUT_META = "ids_meta.txt"
+DEFAULT_DATA_DIR = os.path.normpath(
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data"))
+DATA_DIR = os.environ.get("IDS_REVERSE_DATA_DIR") or DEFAULT_DATA_DIR
+
+
+def data_path(name):
+    return os.path.join(DATA_DIR, name)
+
+
+BABELSTONE_IDS_PATH = data_path("IDS_raw.TXT")
+ZITOOLS_LV2_PATH = data_path("ids_zitools.txt")
+ZITOOLS_LV1_PATH = data_path("ids_lv1.txt")
+EQUIVALENT_UNIFIED_PATH = data_path("EquivalentUnifiedIdeograph.txt")
+CHARSET_PATH = data_path("wanxiang_charset.dict.yaml")
+VARIANTS_PATH = data_path("ids_variants.txt")
+OUTPUT_INDEX = data_path("ids_index.txt")
+OUTPUT_META = data_path("ids_meta.txt")
 
 # Component equivalence mapping (bidirectional aliases)
 EQUIV_GROUPS = [
@@ -434,10 +443,7 @@ for _st_ch, _st_info in STROKE_DATA.items():
             RADICAL_PINYIN[_st_ch].append(_py)
 
 # Merge Excel Sheet 2 (难认拆字部件读音对照表) mappings
-_base_dir = os.path.dirname(os.path.abspath(__file__)) if '__file__' in globals() else 'data'
-_excel_pinyin_path = os.path.join(_base_dir, "excel_sheet2_pinyin.json")
-if not os.path.exists(_excel_pinyin_path):
-    _excel_pinyin_path = "excel_sheet2_pinyin.json"
+_excel_pinyin_path = data_path("excel_sheet2_pinyin.json")
 if os.path.exists(_excel_pinyin_path):
     with open(_excel_pinyin_path, 'r', encoding='utf-8') as _ef:
         _excel_pys = json.load(_ef)
@@ -1544,7 +1550,7 @@ def main():
     header = struct.pack('<4sHHIIIIII', b'IDS4', 4, 0, MAX_CP, N,
                          len(KEY_REC) // 20, len(sections), 0, 0)
 
-    out = "ids_data.bin"
+    out = data_path("ids_data.bin")
     with open(out, 'wb') as f:
         f.write(header)
         f.write(table)

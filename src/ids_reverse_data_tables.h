@@ -1,6 +1,6 @@
-// Generated from data/generate_data_v4.py. Do not edit by hand.
-// Regenerate with: cd data && python3 gen_cpp_tables.py >
-// ../src/ids_reverse_data_tables.h
+// Generated from tools/generate_data_v4.py. Do not edit by hand.
+// Regenerate with: python3 tools/gen_cpp_tables.py >
+// src/ids_reverse_data_tables.h
 #ifndef RIME_IDS_REVERSE_IDS_REVERSE_DATA_TABLES_H_
 #define RIME_IDS_REVERSE_IDS_REVERSE_DATA_TABLES_H_
 

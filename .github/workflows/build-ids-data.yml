@@ -44,11 +44,11 @@ jobs:
       - name: Verify derived C++ tables
         working-directory: data
         run: |
-          python3 export_pinyin.py > /tmp/pinyin_readings.txt
+          python3 ../tools/export_pinyin.py > /tmp/pinyin_readings.txt
           diff -u pinyin_readings.txt /tmp/pinyin_readings.txt
-          python3 export_nfkd.py > /tmp/nfkd_compat.txt
+          python3 ../tools/export_nfkd.py > /tmp/nfkd_compat.txt
           diff -u nfkd_compat.txt /tmp/nfkd_compat.txt
-          python3 gen_cpp_tables.py > /tmp/ids_reverse_data_tables.h
+          python3 ../tools/gen_cpp_tables.py > /tmp/ids_reverse_data_tables.h
           diff -u ../src/ids_reverse_data_tables.h \
             /tmp/ids_reverse_data_tables.h
 
@@ -78,7 +78,7 @@ jobs:
             <用户数据目录>/ids_reverse/
 
           C++ 插件会在维护部署时自动生成 build/ids_data.bin。
-          Lua 版仍可从仓库获取 data/generate_data_v4.py 生成
+          Lua 版仍可从仓库获取 tools/generate_data_v4.py 生成
           （需要 pypinyin==0.55.0）。
 
           文件说明：
@@ -137,7 +137,7 @@ jobs:
         env:
           PYTHONHASHSEED: "0"
         run: |
-          python3 generate_data_v4.py
+          python3 ../tools/generate_data_v4.py
 
       - name: Verify IDS data
         working-directory: data
@@ -146,7 +146,7 @@ jobs:
 
           test -s ids_data.bin
 
-          python3 dump_ids_v4.py ids_data.bin | tee /tmp/ids_dump.log
+          python3 ../tools/dump_ids_v4.py ids_data.bin | tee /tmp/ids_dump.log
 
           grep -q "Magic: IDS4 (Version 4)" /tmp/ids_dump.log
           grep -q "LEAF_STRUCT:" /tmp/ids_dump.log

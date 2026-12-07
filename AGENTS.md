@@ -22,8 +22,8 @@ Chinese; preserve that.
 | `src/ids_reverse_module.cc` | `RIME_REGISTER_MODULE(ids_reverse)`; registers the four components, the deploy task, and (when available) the deploy hook provider. |
 | `src/ids_reverse_deploy_hook.h` | SFINAE detection of `RimeApi::add_deploy_task_provider` / `schedule_task`; keeps the plugin compilable on librime without deploy hooks. |
 | `src/ids_reverse_deploy_task.{h,cc}` | Maintenance deploy task: resolve sources, stamp/hash, atomic write, build `ids_data.bin`. |
-| `src/ids_reverse_data_builder.{h,cc}` | C++ port of `generate_data_v4.py`; builds IDS4 v4 from raw sources. Must stay byte-identical to Python. |
-| `src/ids_reverse_data_tables.h` | Generated C++ tables (equivalence groups, radical pinyin, strokes, preferred order, NFKD tone map). Regenerate with `data/gen_cpp_tables.py`. |
+| `src/ids_reverse_data_builder.{h,cc}` | C++ port of `tools/generate_data_v4.py`; builds IDS4 v4 from raw sources. Must stay byte-identical to Python. |
+| `src/ids_reverse_data_tables.h` | Generated C++ tables (equivalence groups, radical pinyin, strokes, preferred order, NFKD tone map). Regenerate with `tools/gen_cpp_tables.py`. |
 | `src/ids_reverse_config.{h,cc}` | Shared config loading/defaults, `ids_reverse` namespace, hybrid state property, lazy `IdsStore` loading. |
 | `src/ids_store.{h,cc}` | IDS4 data layer: mmap, dense ids, section parsing, tokens, postings, canon/block tables. |
 | `src/ids_text.{h,cc}` | UTF-8/IDS helpers, `FormatIds`, block names, candidate comments. |
@@ -42,10 +42,12 @@ Chinese; preserve that.
 | `data/` | Python/Lua generator, raw input tables, generated derived tables, ignored outputs. |
 | `data/pinyin_readings.txt` | pypinyin 0.55.0 derived tone/normal readings used by the C++ builder. |
 | `data/nfkd_compat.txt` | 1:1 NFKD compatibility mappings used by the C++ builder. |
-| `data/export_pinyin.py` / `data/export_nfkd.py` / `data/gen_cpp_tables.py` | Regenerate the committed tables; not used at deploy time. |
+| `tools/generate_data_v4.py` | Python IDS4 generator; reads and writes `data/`. |
+| `tools/export_pinyin.py` / `tools/export_nfkd.py` / `tools/gen_cpp_tables.py` | Regenerate the committed tables; not used at deploy time. |
+| `tools/dump_ids_v4.py` | Inspect and dump `ids_data.bin`. |
 | `tools/ids_data_gen.cc` | Optional CLI for parity tests and manual generation (`IDS_REVERSE_BUILD_DATA_TOOL=ON`). |
 | `.github/workflows/build-ids-data.yml` | Manual data generation, verification, source zip packaging, artifact upload, and Release publishing. |
-| `examples/` | Standalone schema and patch templates. |
+| `examples/` | Standalone schema and patch templates, plus an `ids_custom.txt` example. |
 | `tests/` | Pure-Lua functional tests, latency benchmark, and builder parity script. |
 | `README.md` | User documentation (Chinese). |
 
@@ -87,7 +89,7 @@ cmake --build build --target rime-ids-reverse -j
   registration is skipped at compile time and/or runtime; the plugin still
   loads and uses a manually supplied `ids_data.bin`.
 - The builder is intentionally byte-for-byte compatible with
-  `data/generate_data_v4.py`; run `tests/compare_data_builder.sh` after
+  `tools/generate_data_v4.py`; run `tests/compare_data_builder.sh` after
   changing either side.
 
 ## Lua deployment
@@ -135,22 +137,23 @@ lua5.5 plugins/ids-reverse/tests/bench_ids_reverse.lua
 Inspect the binary data with:
 
 ```sh
-cd plugins/ids-reverse/data
-python3 dump_ids_v4.py ids_data.bin
+cd plugins/ids-reverse
+python3 tools/dump_ids_v4.py data/ids_data.bin
 ```
 
 ## Data generation (IDS4)
 
 ```sh
-cd plugins/ids-reverse/data
-python3 generate_data_v4.py    # requires pypinyin
+cd plugins/ids-reverse
+python3 tools/generate_data_v4.py    # requires pypinyin
 ```
 
-Run it from `data/`; all input paths are relative. It reads `IDS_raw.TXT`,
+It reads its inputs from `data/` and writes `data/ids_index.txt`,
+`data/ids_meta.txt`, and `data/ids_data.bin` (~15.7 MB). Set
+`IDS_REVERSE_DATA_DIR` to use another directory. Inputs are `IDS_raw.TXT`,
 `ids_zitools.txt`, `ids_lv1.txt`, `EquivalentUnifiedIdeograph.txt`,
 `excel_sheet2_pinyin.json`, `ids_variants.txt`, and optionally
-`wanxiang_charset.dict.yaml`. It writes `ids_index.txt`, `ids_meta.txt`, and
-`ids_data.bin` (~15.7 MB). These outputs are git-ignored.
+`wanxiang_charset.dict.yaml`. These outputs are git-ignored.
 
 - The only supported format is **IDS4 v4** (`IDS4` magic, version 4).
   `PY_CHAR` (section 20) is required; v3/v2/v1 and IDS3 files must be regenerated.
@@ -329,7 +332,7 @@ Variants use the properties `ids_reverse_variants` (base character) and
   collisions.
 
 Section ids 1–20 are declared in `ids_store.h` (`kSec*`), mirrored by `SEC_*`
-in `ids_reverse/store.lua`, and written by `data/generate_data_v4.py`. Section 5
+in `ids_reverse/store.lua`, and written by `tools/generate_data_v4.py`. Section 5
 (ALTS) and 8 (COMPSET) are reserved and absent from v4 files. Any storage
 change must update all three and regenerate the binary.
 
@@ -359,12 +362,12 @@ one changed. Applies to:
 
 - The section enum values are part of the on-disk format.
 - Canonical component tables are duplicated in `src/ids_store.cc` (`CanonMap`),
-  `data/generate_data_v4.py` (`EQUIV_GROUPS`), and `ids_reverse/text.lua`
+  `tools/generate_data_v4.py` (`EQUIV_GROUPS`), and `ids_reverse/text.lua`
   (`CANON_MAP`). Update them together.
 - Block names/aliases appear in `src/ids_store.cc` (`BlockAliasMap`),
   `src/ids_text.cc` and `src/ids_reverse_translator.cc` (`kBlockNames`),
   `ids_reverse/text.lua` (`BLOCK_NAMES`, `BLOCK_ALIAS_MAP`), and
-  `data/dump_ids_v4.py`.
+  `tools/dump_ids_v4.py`.
 - Property and tag strings are duplicated as `k*` constants in C++ and locals in
   Lua; keep them identical.
 - `disabled_blocks` is the union of config values and rules merged from the
@@ -392,7 +395,7 @@ one changed. Applies to:
 | Change | Files |
 |---|---|
 | Add a config option | `src/ids_reverse_config.{h,cc}`, Lua `load_config`/`default_cfg`, `README.md`, `examples/*.yaml` |
-| Add a data section | `data/generate_data_v4.py`, `src/ids_store.h` enum, `ids_store.cc` parse, Lua `SEC_*`/`Store.load`, `data/dump_ids_v4.py` |
+| Add a data section | `tools/generate_data_v4.py`, `src/ids_store.h` enum, `ids_store.cc` parse, Lua `SEC_*`/`Store.load`, `tools/dump_ids_v4.py` |
 | Add or remap a key binding | `src/ids_reverse_composer.cc` (`ProcessKeyEvent`, hotkeys), Lua `processor_func`, README |
 | Change candidate output | `src/ids_reverse_translator.cc` (`Build*`, `BuildComment`), `src/ids_text.cc`, Lua `build_*`/`build_comment` |
 | Add component alias | C++ `CanonMap`, generator `EQUIV_GROUPS`, Lua `CANON_MAP` |

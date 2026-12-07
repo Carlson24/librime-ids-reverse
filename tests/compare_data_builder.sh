@@ -20,10 +20,8 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
 cp -a "$DATA"/. "$TMP"/
-(
-  cd "$TMP"
-  PYTHONHASHSEED=0 python3 generate_data_v4.py >/dev/null
-)
+PYTHONHASHSEED=0 IDS_REVERSE_DATA_DIR="$TMP" \
+  python3 "$ROOT/tools/generate_data_v4.py" >/dev/null
 "$TOOL" --source "$TMP" --output "$TMP/cpp_ids_data.bin" >/dev/null
 
 if ! cmp "$TMP/ids_data.bin" "$TMP/cpp_ids_data.bin"; then

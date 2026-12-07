@@ -2,13 +2,14 @@
 # -*- coding: utf-8 -*-
 """Generate src/ids_reverse_data_tables.h from generate_data_v4.py constants.
 
-Usage (from plugins/ids-reverse/data):
+Usage (from plugins/ids-reverse):
 
-    python3 gen_cpp_tables.py > ../src/ids_reverse_data_tables.h
+    python3 tools/gen_cpp_tables.py > src/ids_reverse_data_tables.h
 """
 import ast
 import contextlib
 import io
+import os
 import re
 import sys
 import textwrap
@@ -17,7 +18,8 @@ import unicodedata
 with contextlib.redirect_stdout(io.StringIO()):
     import generate_data_v4 as g
 
-SRC = "generate_data_v4.py"
+SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                   "generate_data_v4.py")
 
 
 def cstr(s):
@@ -47,7 +49,8 @@ tone_chars = set()
 for info in g.STROKE_DATA.values():
     tone_chars.update(info["py_display"])
 try:
-    with open("pinyin_readings.txt", "r", encoding="utf-8") as f:
+    with open(os.path.join(g.DATA_DIR, "pinyin_readings.txt"), "r",
+              encoding="utf-8") as f:
         for line in f:
             parts = line.rstrip("\n").split("\t")
             if len(parts) >= 2:
@@ -61,9 +64,9 @@ for c in sorted(tone_chars):
         tone_decomp[ord(c)] = norm
 
 out = []
-out.append('// Generated from data/generate_data_v4.py. Do not edit by hand.')
-out.append('// Regenerate with: cd data && python3 gen_cpp_tables.py > '
-           '../src/ids_reverse_data_tables.h')
+out.append('// Generated from tools/generate_data_v4.py. Do not edit by hand.')
+out.append('// Regenerate with: python3 tools/gen_cpp_tables.py > '
+           'src/ids_reverse_data_tables.h')
 out.append('#ifndef RIME_IDS_REVERSE_IDS_REVERSE_DATA_TABLES_H_')
 out.append('#define RIME_IDS_REVERSE_IDS_REVERSE_DATA_TABLES_H_')
 out.append('')
