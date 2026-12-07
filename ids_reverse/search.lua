@@ -69,6 +69,67 @@ local function create_search_module(text, store_mod)
     return (s:gsub("[ \t\r\n]", ""))
   end
 
+  local function contains_contiguous_slice(hay, n_hay, needle, n_needle, canon_store)
+    if n_needle <= 0 or n_needle > n_hay then return false end
+    local first = needle[1]
+    for pos = 1, n_hay - n_needle + 1 do
+      local v = canon_store and canon_store:canon_token(hay[pos]) or hay[pos]
+      if v == first then
+        local ok = true
+        for k = 2, n_needle do
+          local vk = canon_store and canon_store:canon_token(hay[pos + k - 1])
+                     or hay[pos + k - 1]
+          if vk ~= needle[k] then ok = false; break end
+        end
+        if ok then return true, pos end
+      end
+    end
+    return false
+  end
+
+  local function sequence_order_bonus(seq, n_seq, target, n_target, canon_store,
+                                      exact_same, exact_rev,
+                                      prefix_val, contig_val, subseq_val)
+    if n_seq <= 0 or n_seq > n_target then return 0 end
+    if n_seq == n_target then
+      local same_order = true
+      for i = 1, n_seq do
+        local vt = canon_store and canon_store:canon_token(target[i]) or target[i]
+        if vt ~= seq[i] then same_order = false; break end
+      end
+      if same_order then return exact_same end
+      if exact_rev > 0 then
+        local reverse_order = true
+        for i = 1, n_seq do
+          local vt = canon_store and canon_store:canon_token(target[n_target - i + 1])
+                     or target[n_target - i + 1]
+          if vt ~= seq[i] then reverse_order = false; break end
+        end
+        if reverse_order then return exact_rev end
+      end
+      return 0
+    end
+    if n_seq < 2 or (prefix_val <= 0 and contig_val <= 0 and subseq_val <= 0) then
+      return 0
+    end
+    local ok, pos = contains_contiguous_slice(target, n_target, seq, n_seq,
+                                              canon_store)
+    if ok then
+      return pos == 1 and prefix_val or contig_val
+    end
+    if subseq_val > 0 then
+      local j = 1
+      for i = 1, n_target do
+        local vt = canon_store and canon_store:canon_token(target[i]) or target[i]
+        if vt == seq[j] then
+          j = j + 1
+          if j > n_seq then return subseq_val end
+        end
+      end
+    end
+    return 0
+  end
+
   local function add_count(map, key)
     map[key] = (map[key] or 0) + 1
   end
@@ -941,36 +1002,22 @@ local function create_search_module(text, store_mod)
     end
     local extra_count = n_atoms - matched_sum
 
-    local ordered_bonus = 0
     local q_norm = q.norm
     local n_norm = #q_norm
-    local match_macro = (#leaves == n_norm)
-    if match_macro then
-      for i = 1, n_norm do
-        if store:canon_token(leaves[i]) ~= q_norm[i] then
-          match_macro = false; break
-        end
-      end
-    end
-    local match_macro_rev = false
-    if not match_macro and #leaves == n_norm then
-      match_macro_rev = true
-      for i = 1, n_norm do
-        if store:canon_token(leaves[i]) ~= q_norm[n_norm - i + 1] then
-          match_macro_rev = false; break
-        end
-      end
-    end
-    if match_macro then
-      ordered_bonus = 2000000
-    elseif match_macro_rev then
-      ordered_bonus = 1000000
-    elseif #q.seq == n_atoms then
-      local seq_match = true
-      for i = 1, n_atoms do
-        if q.seq[i] ~= atoms[i] then seq_match = false; break end
-      end
-      if seq_match then ordered_bonus = 1500000 end
+    local sup = missing_count == 0 and n_norm >= 2
+    local sup_leaf_pre = sup and 850000 or 0
+    local sup_leaf_con = sup and 650000 or 0
+    local sup_leaf_sub = sup and 450000 or 0
+    local ordered_bonus = sequence_order_bonus(
+      q_norm, n_norm, leaves, #leaves, store,
+      2000000, 1000000, sup_leaf_pre, sup_leaf_con, sup_leaf_sub)
+    if ordered_bonus == 0 then
+      local sup_atom_pre = sup and 800000 or 0
+      local sup_atom_con = sup and 600000 or 0
+      local sup_atom_sub = sup and 400000 or 0
+      ordered_bonus = sequence_order_bonus(
+        q.seq, #q.seq, atoms, n_atoms, nil,
+        1500000, 800000, sup_atom_pre, sup_atom_con, sup_atom_sub)
     end
 
     return finalize_candidate_score(store, id, missing_count, extra_count, ordered_bonus)
@@ -1008,35 +1055,20 @@ local function create_search_module(text, store_mod)
         if v > req then extra_count = extra_count + v - req end
       end
 
-      local ordered_bonus = 0
-      local match_macro = (#cand_leaves == #norm_input)
-      if match_macro then
-        for i = 1, #norm_input do
-          if cand_leaves[i] ~= norm_input[i] then match_macro = false; break end
-        end
-      end
-      local match_macro_rev = false
-      if not match_macro and #cand_leaves == #norm_input then
-        match_macro_rev = true
-        local n = #norm_input
-        for i = 1, n do
-          if cand_leaves[i] ~= norm_input[n - i + 1] then
-            match_macro_rev = false; break
-          end
-        end
-      end
-      if match_macro then
-        ordered_bonus = 2000000
-      elseif match_macro_rev then
-        ordered_bonus = 1000000
-      elseif #user_atomic_seq == #cand_atomic_list then
-        local seq_match = true
-        for i = 1, #user_atomic_seq do
-          if user_atomic_seq[i] ~= cand_atomic_list[i] then
-            seq_match = false; break
-          end
-        end
-        if seq_match then ordered_bonus = 1500000 end
+      local sup_str = missing_count == 0 and #norm_input >= 2
+      local ordered_bonus = sequence_order_bonus(
+        norm_input, #norm_input, cand_leaves, #cand_leaves, nil,
+        2000000, 1000000,
+        sup_str and 850000 or 0,
+        sup_str and 650000 or 0,
+        sup_str and 450000 or 0)
+      if ordered_bonus == 0 then
+        ordered_bonus = sequence_order_bonus(
+          user_atomic_seq, #user_atomic_seq, cand_atomic_list, #cand_atomic_list, nil,
+          1500000, 800000,
+          sup_str and 800000 or 0,
+          sup_str and 600000 or 0,
+          sup_str and 400000 or 0)
       end
 
       return finalize_candidate_score(store, id, missing_count, extra_count, ordered_bonus)
@@ -1442,6 +1474,10 @@ local function create_search_module(text, store_mod)
                     fit = false; break
                   end
                 end
+                -- 多原子部件必须在候选字前序原子序列中呈连续子树切片，防止跨结构硬凑（如 龻/孌 误凑 絲+娮）。
+                if fit and alt.n_atoms >= 2 then
+                  fit = contains_contiguous_slice(rep, rep_n, alt.atoms, alt.n_atoms, nil)
+                end
                 if fit then
                   seen_sig[sig] = true
                   n_sigs = n_sigs + 1
@@ -1550,20 +1586,15 @@ local function create_search_module(text, store_mod)
       for i = 1, nr do req[touched_r[i]] = nil end
 
       local bonus = 0
-      if chosen_n == rep_n then
-        local same_order = true
-        for i = 1, rep_n do
-          if chosen[i] ~= rep[i] then same_order = false; break end
-        end
-        if same_order then
-          bonus = top and 2000000 or 1500000
-        elseif top then
-          local reverse_order = true
-          for i = 1, rep_n do
-            if chosen[i] ~= rep[rep_n - i + 1] then reverse_order = false; break end
-          end
-          if reverse_order then bonus = 1000000 end
-        end
+      if missing == 0 then
+        local sup = extra > 0 and n_terms >= 2
+        bonus = sequence_order_bonus(
+          chosen, chosen_n, rep, rep_n, nil,
+          top and 2000000 or 1500000,
+          top and 1000000 or 800000,
+          sup and (top and 850000 or 800000) or 0,
+          sup and (top and 650000 or 600000) or 0,
+          sup and (top and 450000 or 400000) or 0)
       end
       return finalize_candidate_score(store, id, missing, extra, bonus), missing
     end

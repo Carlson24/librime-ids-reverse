@@ -397,4 +397,32 @@ layer = { components = { "木口" }, codes = { "mukou" } }
 ok(not I.shorten_last_component_char(layer),
    "component/code 不一致时不逐字回退")
 
+-- 部件顺序与连续子树约束回归测试
+local siyan_ids = search("siyan")
+local siyan_46d0 = index_of(siyan_ids, "䛐")
+local siyan_5b4c = index_of(siyan_ids, "孌")
+local siyan_9fbb = index_of(siyan_ids, "龻")
+ok(siyan_46d0 ~= nil and (siyan_5b4c == nil or siyan_46d0 < siyan_5b4c)
+   and (siyan_9fbb == nil or siyan_46d0 < siyan_9fbb),
+   "I siyan 精确正序 䛐 排在跨结构拼合 孌/龻 之前")
+
+local mu_kou = hybrid({ "木", "口" })
+local mk_zhi = index_of(mu_kou, "枳")
+local mk_bao = index_of(mu_kou, "保")
+ok(mk_zhi ~= nil and (mk_bao == nil or mk_zhi < mk_bao),
+   "O 木口 超集正序前缀 枳 排在逆序 保 之前")
+
+local kou_mu = hybrid({ "口", "木" })
+local km_lin = index_of(kou_mu, "啉")
+local km_zhi = index_of(kou_mu, "枳")
+ok(km_lin ~= nil and (km_zhi == nil or km_lin < km_zhi),
+   "O 口木 超集正序前缀 啉 排在逆序 枳 之前")
+
+local kou_ren_mu = hybrid({ "口", "人", "木" })
+ok(utf8.char(store:cp_of_id(kou_ren_mu[1])) == "咻",
+   "O 口人木 原子顺序完全匹配首选 咻")
+local ren_mu_kou = hybrid({ "人", "木", "口" })
+ok(utf8.char(store:cp_of_id(ren_mu_kou[1])) == "保",
+   "O 人木口 常见基本字首选 保")
+
 print(string.format("全部通过：%d 项", passed))

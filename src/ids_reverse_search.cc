@@ -602,6 +602,89 @@ std::vector<uint32_t> RankWithScorer(
   return out;
 }
 
+template <typename T, typename Transform>
+bool ContainsContiguousSlice(const T* hay,
+                             size_t n_hay,
+                             const T* needle,
+                             size_t n_needle,
+                             Transform&& tf,
+                             size_t* out_pos = nullptr) {
+  if (n_needle == 0 || n_needle > n_hay)
+    return false;
+  const T& first = needle[0];
+  for (size_t pos = 0; pos + n_needle <= n_hay; ++pos) {
+    if (tf(hay[pos]) == first) {
+      bool ok = true;
+      for (size_t k = 1; k < n_needle; ++k) {
+        if (tf(hay[pos + k]) != needle[k]) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) {
+        if (out_pos)
+          *out_pos = pos;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+template <typename T, typename Transform>
+int64_t SequenceOrderBonus(const T* seq,
+                           size_t n_seq,
+                           const T* target,
+                           size_t n_target,
+                           Transform&& tf,
+                           int64_t exact_same,
+                           int64_t exact_rev,
+                           int64_t prefix_val,
+                           int64_t contig_val,
+                           int64_t subseq_val) {
+  if (n_seq == 0 || n_seq > n_target)
+    return 0;
+  if (n_seq == n_target) {
+    bool same_order = true;
+    for (size_t i = 0; i < n_seq; ++i) {
+      if (tf(target[i]) != seq[i]) {
+        same_order = false;
+        break;
+      }
+    }
+    if (same_order)
+      return exact_same;
+    if (exact_rev > 0) {
+      bool reverse_order = true;
+      for (size_t i = 0; i < n_seq; ++i) {
+        if (tf(target[n_target - i - 1]) != seq[i]) {
+          reverse_order = false;
+          break;
+        }
+      }
+      if (reverse_order)
+        return exact_rev;
+    }
+    return 0;
+  }
+  if (n_seq < 2 || (prefix_val <= 0 && contig_val <= 0 && subseq_val <= 0))
+    return 0;
+  size_t pos = 0;
+  if (ContainsContiguousSlice(target, n_target, seq, n_seq, tf, &pos))
+    return pos == 0 ? prefix_val : contig_val;
+  if (subseq_val > 0) {
+    size_t j = 0;
+    for (size_t i = 0; i < n_target; ++i) {
+      if (tf(target[i]) == seq[j]) {
+        ++j;
+        if (j >= n_seq)
+          return subseq_val;
+      }
+    }
+  }
+  return 0;
+}
+
 bool BuildQueryAtoms(IdsStore& store,
                      const std::vector<std::string>& normalized,
                      QueryAtoms* q) {
@@ -674,41 +757,16 @@ int64_t ScoreHybridTokens(IdsStore& store, uint32_t id, const QueryAtoms& q) {
       extra_count += avail - req;
   }
 
-  int64_t ordered_bonus = 0;
-  bool match_macro = (leaf_n == q.norm.size());
-  if (match_macro) {
-    for (size_t i = 0; i < q.norm.size(); ++i) {
-      if (store.CanonToken(leaves[i]) != q.norm[i]) {
-        match_macro = false;
-        break;
-      }
-    }
-  }
-  bool match_macro_rev = false;
-  if (!match_macro && leaf_n == q.norm.size()) {
-    match_macro_rev = true;
-    size_t n = q.norm.size();
-    for (size_t i = 0; i < n; ++i) {
-      if (store.CanonToken(leaves[i]) != q.norm[n - i - 1]) {
-        match_macro_rev = false;
-        break;
-      }
-    }
-  }
-  if (match_macro) {
-    ordered_bonus = 2000000;
-  } else if (match_macro_rev) {
-    ordered_bonus = 1000000;
-  } else if (q.seq.size() == atom_n) {
-    bool seq_match = true;
-    for (size_t i = 0; i < q.seq.size(); ++i) {
-      if (q.seq[i] != atoms[i]) {
-        seq_match = false;
-        break;
-      }
-    }
-    if (seq_match)
-      ordered_bonus = 1500000;
+  auto canon_tok = [&store](uint16_t t) { return store.CanonToken(t); };
+  auto ident_tok = [](uint16_t t) { return t; };
+  const bool sup = satisfied && q.norm.size() >= 2;
+  int64_t ordered_bonus = SequenceOrderBonus(
+      q.norm.data(), q.norm.size(), leaves, leaf_n, canon_tok, 2000000, 1000000,
+      sup ? 850000 : 0, sup ? 650000 : 0, sup ? 450000 : 0);
+  if (ordered_bonus == 0) {
+    ordered_bonus = SequenceOrderBonus(
+        q.seq.data(), q.seq.size(), atoms, atom_n, ident_tok, 1500000, 800000,
+        sup ? 800000 : 0, sup ? 600000 : 0, sup ? 400000 : 0);
   }
 
   return FinalizeCandidateScore(
@@ -751,41 +809,17 @@ int64_t ScoreHybridStrings(
       extra_count += kv.second - req;
   }
 
-  int64_t ordered_bonus = 0;
-  bool match_macro = cand_leaves.size() == normalized.size();
-  if (match_macro) {
-    for (size_t i = 0; i < normalized.size(); ++i) {
-      if (cand_leaves[i] != normalized[i]) {
-        match_macro = false;
-        break;
-      }
-    }
-  }
-  bool match_macro_rev = false;
-  if (!match_macro && cand_leaves.size() == normalized.size()) {
-    match_macro_rev = true;
-    size_t n = normalized.size();
-    for (size_t i = 0; i < n; ++i) {
-      if (cand_leaves[i] != normalized[n - i - 1]) {
-        match_macro_rev = false;
-        break;
-      }
-    }
-  }
-  if (match_macro) {
-    ordered_bonus = 2000000;
-  } else if (match_macro_rev) {
-    ordered_bonus = 1000000;
-  } else if (user_atomic_seq.size() == cand_atomic_list.size()) {
-    bool seq_match = true;
-    for (size_t i = 0; i < user_atomic_seq.size(); ++i) {
-      if (user_atomic_seq[i] != cand_atomic_list[i]) {
-        seq_match = false;
-        break;
-      }
-    }
-    if (seq_match)
-      ordered_bonus = 1500000;
+  auto ident_str = [](const std::string& s) -> const std::string& { return s; };
+  const bool sup = satisfied && normalized.size() >= 2;
+  int64_t ordered_bonus = SequenceOrderBonus(
+      normalized.data(), normalized.size(), cand_leaves.data(),
+      cand_leaves.size(), ident_str, 2000000, 1000000, sup ? 850000 : 0,
+      sup ? 650000 : 0, sup ? 450000 : 0);
+  if (ordered_bonus == 0) {
+    ordered_bonus = SequenceOrderBonus(
+        user_atomic_seq.data(), user_atomic_seq.size(),
+        cand_atomic_list.data(), cand_atomic_list.size(), ident_str, 1500000,
+        800000, sup ? 800000 : 0, sup ? 600000 : 0, sup ? 400000 : 0);
   }
 
   return FinalizeCandidateScore(
@@ -1373,6 +1407,12 @@ int64_t ScorePinyinCandidate(IdsStore& store,
               break;
             }
           }
+          // 多原子部件必须在候选字前序原子序列中呈连续子树切片，防止跨结构硬凑（如 龻/孌 误凑 絲+娮）。
+          if (fit && alt.atoms.size() >= 2) {
+            fit = ContainsContiguousSlice(
+                rep.data(), rep.size(), alt.atoms.data(), alt.atoms.size(),
+                [](uint16_t t) { return t; });
+          }
           if (fit) {
             seen_sig.insert(alt.sig);
             opts.push_back(&alt);
@@ -1452,28 +1492,14 @@ int64_t ScorePinyinCandidate(IdsStore& store,
         extra += kv.second - need;
     }
     int64_t ordered_bonus = 0;
-    if (chosen.size() == rep.size()) {
-      bool same_order = true;
-      for (size_t i = 0; i < rep.size(); ++i) {
-        if (chosen[i] != rep[i]) {
-          same_order = false;
-          break;
-        }
-      }
-      if (same_order) {
-        ordered_bonus = top ? 2000000 : 1500000;
-      } else if (top) {
-        bool reverse_order = true;
-        const size_t n = rep.size();
-        for (size_t i = 0; i < n; ++i) {
-          if (chosen[i] != rep[n - i - 1]) {
-            reverse_order = false;
-            break;
-          }
-        }
-        if (reverse_order)
-          ordered_bonus = 1000000;
-      }
+    if (missing == 0) {
+      const bool sup = extra > 0 && n_terms >= 2;
+      ordered_bonus = SequenceOrderBonus(
+          chosen.data(), chosen.size(), rep.data(), rep.size(),
+          [](uint16_t t) { return t; }, top ? 2000000 : 1500000,
+          top ? 1000000 : 800000, sup ? (top ? 850000 : 800000) : 0,
+          sup ? (top ? 650000 : 600000) : 0,
+          sup ? (top ? 450000 : 400000) : 0);
     }
     *out_missing = missing;
     return FinalizeCandidateScore(store, id, missing, extra, ordered_bonus);
