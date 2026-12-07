@@ -1279,6 +1279,7 @@ int64_t ScorePinyinCandidate(IdsStore& store,
 
   for (const auto& alts : alternatives) {
     const PinyinAlt* chosen_alt = nullptr;
+    int chosen_size = -1;
     const PinyinAlt* fallback_alt = nullptr;
     int fallback_overlap = -1;
     for (const auto& alt : alts) {
@@ -1299,10 +1300,16 @@ int64_t ScorePinyinCandidate(IdsStore& store,
         }
       }
       if (fit) {
-        chosen_alt = &alt;
-        break;
-      }
-      if (overlap > fallback_overlap) {
+        if (top) {
+          chosen_alt = &alt;
+          break;
+        }
+        int sz = static_cast<int>(alt.atoms.size());
+        if (sz > chosen_size) {
+          chosen_alt = &alt;
+          chosen_size = sz;
+        }
+      } else if (overlap > fallback_overlap) {
         fallback_alt = &alt;
         fallback_overlap = overlap;
       }

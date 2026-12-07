@@ -188,6 +188,12 @@ ok(utf8.char(store:cp_of_id(search("huohuohuo")[1])) == "焱",
 local shuis = search("shuishuishui")
 local miao_index = index_of(shuis, "淼")
 ok(miao_index ~= nil and miao_index <= 2, "I shuishuishui 淼 进入前二")
+local binghuohuo = search("binghuohuo")
+ok(utf8.char(store:cp_of_id(binghuohuo[1])) == "痰",
+   "I binghuohuo 首选 痰")
+local flypy_bkhoho = search("bkhoho", flypy)
+ok(utf8.char(store:cp_of_id(flypy_bkhoho[1])) == "痰",
+   "I flypy bkhoho 首选 痰")
 ok(#search("m") > 0, "I 前缀 m 非空")
 ok(#search("sh") > 0, "I 前缀 sh 非空")
 ok(#search("木口") == 0, "I 模式不支持汉字部件输入")

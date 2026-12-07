@@ -1294,6 +1294,7 @@ local function create_search_module(text, store_mod)
     for aidx = 1, #alternatives do
       local alts = alternatives[aidx]
       local chosen_alt
+      local chosen_size = -1
       local fallback_alt, fallback_overlap = nil, -1
       for j = 1, #alts do
         local alt = alts[j]
@@ -1309,8 +1310,17 @@ local function create_search_module(text, store_mod)
             if have < need then fit = false end
           end
         end
-        if fit then chosen_alt = alt; break end
-        if overlap > fallback_overlap then
+        if fit then
+          if top then
+            chosen_alt = alt
+            break
+          end
+          local sz = #alt.atoms
+          if sz > chosen_size then
+            chosen_alt = alt
+            chosen_size = sz
+          end
+        elseif overlap > fallback_overlap then
           fallback_alt, fallback_overlap = alt, overlap
         end
       end
