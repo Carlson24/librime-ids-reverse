@@ -78,10 +78,10 @@ cmake --build build --target rime-ids-reverse -j
 
 ### Deploy task
 
-- Source files are supplied by the user (`<user_data>/ids_reverse/`,
-  `<shared_data>/ids_reverse/`, or `RIME_IDS_REVERSE_DATA_DIR`); they are not
-  installed by CMake.
-- Only `pinyin_readings.txt` and `nfkd_compat.txt` are installed, under
+- Source files are read from the user data directory (`<user_data>/ids_reverse/`),
+  the shared data directory (`<shared_data>/ids_reverse/`), or
+  `RIME_IDS_REVERSE_DATA_DIR`.
+- All nine IDS source files from `data/` are installed by CMake under
   `<shared_data>/ids_reverse/`.
 - The output defaults to `<user_data>/build/ids_data.bin`; override with
   `RIME_IDS_REVERSE_DATA_FILE`.
@@ -109,8 +109,8 @@ or:
 <shared-data-dir>/lua/ids_reverse/
 ```
 
-`CMakeLists.txt` installs both to `${CMAKE_INSTALL_FULL_DATADIR}/${RIME_DATA_DIR}/lua`
-when `RIME_DATA_DIR` is defined. Use the component forms shown in
+`CMakeLists.txt` does not install the Lua version; copy both paths manually
+when using Lua. Use the component forms shown in
 `examples/ids_reverse.lua.schema.yaml`; `@ids_reverse` makes the Lua components
 read the same `ids_reverse` config node as the C++ components.
 

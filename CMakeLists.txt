@@ -38,17 +38,20 @@ if(IDS_REVERSE_BUILD_DATA_TOOL)
   target_link_libraries(ids_reverse_data_gen PRIVATE ${rime_library})
 endif()
 
-# Lua 版本随插件发布（入口 ids_reverse.lua + 子模块目录 ids_reverse/）。
-# 安装到 Rime 的共享数据目录下，供 lua_*@*ids_reverse*... 加载。
+# 安装全部 IDS 源数据，部署任务可直接在共享数据目录中找到并生成 ids_data.bin。
+# Lua 版本不随 CMake 安装，需要时手动复制到 <共享数据目录>/lua/ 或
+# <用户数据目录>/lua/。
 if(DEFINED RIME_DATA_DIR)
   set(ids_reverse_install_data_dir
     "${CMAKE_INSTALL_FULL_DATADIR}/${RIME_DATA_DIR}/ids_reverse")
-  install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/ids_reverse.lua
-    DESTINATION ${CMAKE_INSTALL_FULL_DATADIR}/${RIME_DATA_DIR}/lua)
-  install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/ids_reverse
-    DESTINATION ${CMAKE_INSTALL_FULL_DATADIR}/${RIME_DATA_DIR}/lua)
-  # 原始 IDS 数据由用户手动提供；这里只安装体积较小的派生表。
   install(FILES
+    ${CMAKE_CURRENT_SOURCE_DIR}/data/IDS_raw.TXT
+    ${CMAKE_CURRENT_SOURCE_DIR}/data/ids_zitools.txt
+    ${CMAKE_CURRENT_SOURCE_DIR}/data/ids_lv1.txt
+    ${CMAKE_CURRENT_SOURCE_DIR}/data/EquivalentUnifiedIdeograph.txt
+    ${CMAKE_CURRENT_SOURCE_DIR}/data/excel_sheet2_pinyin.json
+    ${CMAKE_CURRENT_SOURCE_DIR}/data/ids_variants.txt
+    ${CMAKE_CURRENT_SOURCE_DIR}/data/wanxiang_charset.dict.yaml
     ${CMAKE_CURRENT_SOURCE_DIR}/data/pinyin_readings.txt
     ${CMAKE_CURRENT_SOURCE_DIR}/data/nfkd_compat.txt
     DESTINATION ${ids_reverse_install_data_dir})

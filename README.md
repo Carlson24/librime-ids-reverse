@@ -114,7 +114,7 @@ Rime 的 Lua `require` 只搜索用户数据目录或共享数据目录下的 `l
 <共享数据目录>/lua/ids_reverse/
 ```
 
-CMake 安装规则会把上述文件和目录放到共享数据目录的 `lua/` 下。
+CMake 不安装 Lua 版本，需要手动将上述文件和目录复制到其中一个 `lua/` 目录。
 
 ### 组件引用
 
@@ -505,9 +505,9 @@ wanxiang_charset.dict.yaml
 excel_sheet2_pinyin.json
 ```
 
-`pinyin_readings.txt`（pypinyin 0.55.0 派生表）和 `nfkd_compat.txt` 默认随插件
-安装到 `<共享数据目录>/ids_reverse/`；如果发行版没有安装，也可以从本仓库
-`data/` 复制到上述原始数据目录。
+`data/` 下的全部 IDS 源数据文件（包括 `pinyin_readings.txt`、`nfkd_compat.txt`
+以及上述可选文件）默认随插件安装到 `<共享数据目录>/ids_reverse/`；如果发行版
+没有安装，也可以从本仓库 `data/` 复制到上述原始数据目录。
 
 可以用环境变量覆盖路径：
 
