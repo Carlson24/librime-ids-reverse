@@ -173,8 +173,26 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
     ctx.input = base .. component .. "'" .. tail
   end
 
+  local function clear_o_mode_properties(ctx)
+    if ctx:get_property(HYBRID_STATE_PROPERTY) ~= "" then
+      ctx:set_property(HYBRID_STATE_PROPERTY, "")
+    end
+    if ctx:get_property(VARIANTS_PROPERTY) ~= "" then
+      ctx:set_property(VARIANTS_PROPERTY, "")
+    end
+    if ctx:get_property(VARIANTS_RESULT_PROPERTY) ~= "" then
+      ctx:set_property(VARIANTS_RESULT_PROPERTY, "")
+    end
+  end
+
   local function on_update(ctx, env)
-    if not is_reverse_active(ctx, env.config.hybrid.prefix) then return end
+    if not is_reverse_active(ctx, env.config.hybrid.prefix) then
+      leave_o_mode(ctx)
+      if ctx.input == "" then
+        clear_o_mode_properties(ctx)
+      end
+      return
+    end
     if not ctx.composition:empty() then
       ctx.composition:back().prompt = env.config.hybrid.tips
     end
@@ -209,6 +227,7 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
     if not ctx then return 2 end
 
     if not is_reverse_active(ctx, env.config.hybrid.prefix) then
+      leave_o_mode(ctx)
       if not ctx:get_option("ascii_mode") and not ctx:is_composing() then
         local ctrl, alt = key_event:ctrl(), key_event:alt()
         if not ctrl and not alt then
