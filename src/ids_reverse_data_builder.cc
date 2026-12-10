@@ -39,8 +39,9 @@ using Weight = int64_t;
 using Counts = std::unordered_map<std::string, int>;
 
 constexpr uint32_t kMaxCp = 0x33500;
-constexpr uint32_t kIds4Version = 4;
+constexpr uint32_t kIds5Version = 5;
 constexpr size_t kPostingHead = 1024;
+constexpr int kAtomMaxDepth = 8;
 
 struct PinyinEntry {
   std::vector<std::string> tone;
@@ -555,6 +556,8 @@ class Builder {
   std::vector<uint8_t> alt_blob_;
   std::vector<uint8_t> py_blob_;
   std::vector<uint8_t> py_char_blob_;
+  std::vector<uint8_t> py_post_rec_blob_;
+  std::vector<uint8_t> py_post_data_blob_;
   std::vector<uint8_t> key_rec_;
   std::vector<uint32_t> key_lookup_;
   std::vector<uint8_t> var_off_blob_;
@@ -728,16 +731,15 @@ const std::vector<std::string>& Builder::TopLeavesCanon(const std::string& c) {
 
 std::vector<std::string> Builder::AtomDecompTop(uint32_t cp) {
   std::map<std::string, std::vector<std::string>> cache;
+  std::set<std::string> visiting;
   const auto& atomic = AtomicComponents();
   std::function<std::vector<std::string>(const std::string&, int)> rec =
       [&](const std::string& c, int depth) -> std::vector<std::string> {
     auto hit = cache.find(c);
     if (hit != cache.end())
       return hit->second;
-    if (depth > 2 || atomic.count(c)) {
-      std::vector<std::string> r = {c};
-      cache[c] = r;
-      return r;
+    if (depth > kAtomMaxDepth || visiting.count(c) || atomic.count(c)) {
+      return {c};
     }
     const auto& lv = TopLeavesCanon(c);
     if (lv.size() <= 1) {
@@ -745,15 +747,17 @@ std::vector<std::string> Builder::AtomDecompTop(uint32_t cp) {
       cache[c] = r;
       return r;
     }
+    visiting.insert(c);
     std::vector<std::string> out;
     for (const auto& leaf : lv) {
-      if (leaf == c) {
+      if (leaf == c || visiting.count(leaf)) {
         out.push_back(leaf);
       } else {
         auto sub = rec(leaf, depth + 1);
         out.insert(out.end(), sub.begin(), sub.end());
       }
     }
+    visiting.erase(c);
     cache[c] = out;
     return out;
   };
@@ -763,16 +767,15 @@ std::vector<std::string> Builder::AtomDecompTop(uint32_t cp) {
 std::vector<std::string> Builder::AtomDecompLeaves(
     const std::vector<std::string>& raw_leaves) {
   std::map<std::string, std::vector<std::string>> cache;
+  std::set<std::string> visiting;
   const auto& atomic = AtomicComponents();
   std::function<std::vector<std::string>(const std::string&, int)> rec =
       [&](const std::string& c, int depth) -> std::vector<std::string> {
     auto hit = cache.find(c);
     if (hit != cache.end())
       return hit->second;
-    if (depth > 2 || atomic.count(c)) {
-      std::vector<std::string> r = {c};
-      cache[c] = r;
-      return r;
+    if (depth > kAtomMaxDepth || visiting.count(c) || atomic.count(c)) {
+      return {c};
     }
     const auto& lv = TopLeavesCanon(c);
     if (lv.size() <= 1) {
@@ -780,15 +783,17 @@ std::vector<std::string> Builder::AtomDecompLeaves(
       cache[c] = r;
       return r;
     }
+    visiting.insert(c);
     std::vector<std::string> out;
     for (const auto& leaf : lv) {
-      if (leaf == c) {
+      if (leaf == c || visiting.count(leaf)) {
         out.push_back(leaf);
       } else {
         auto sub = rec(leaf, depth + 1);
         out.insert(out.end(), sub.begin(), sub.end());
       }
     }
+    visiting.erase(c);
     cache[c] = out;
     return out;
   };
@@ -1369,6 +1374,7 @@ void Builder::BuildDenseSpace() {
 }
 
 void Builder::BuildPinyinToChars() {
+  // Collect unsorted sets; sorting is finalized in WriteBinary once leaf_df and post_df are computed.
   std::map<std::string, std::set<uint32_t>> pend;
   for (uint32_t i = 0; i < chars_.size(); ++i) {
     std::string ch = CpToUtf8(chars_[i]);
@@ -1386,21 +1392,8 @@ void Builder::BuildPinyinToChars() {
     }
   }
   for (auto& kv : pend) {
-    std::vector<uint32_t> ids(kv.second.begin(), kv.second.end());
-    std::stable_sort(ids.begin(), ids.end(), [&](uint32_t a, uint32_t b) {
-      Weight fa = 0;
-      Weight fb = 0;
-      auto ia = freq_by_cp_.find(chars_[a]);
-      if (ia != freq_by_cp_.end())
-        fa = ia->second;
-      auto ib = freq_by_cp_.find(chars_[b]);
-      if (ib != freq_by_cp_.end())
-        fb = ib->second;
-      if (fa != fb)
-        return fa > fb;
-      return a < b;
-    });
-    pinyin_to_chars_[kv.first] = std::move(ids);
+    pinyin_to_chars_[kv.first] =
+        std::vector<uint32_t>(kv.second.begin(), kv.second.end());
   }
 }
 
@@ -1665,6 +1658,7 @@ bool Builder::WriteBinary() {
   leaves_.clear();
   atoms_.clear();
   cold_.clear();
+  std::vector<uint16_t> char_to_tok(n, 65535);
   for (uint32_t i = 0; i < n; ++i) {
     uint32_t cp = chars_[i];
     const MetaRec* rec = nullptr;
@@ -1687,6 +1681,7 @@ bool Builder::WriteBinary() {
       if (cc != tok_id_.end())
         ctok = cc->second;
     }
+    char_to_tok[i] = ctok;
 
     const auto& leaf_tokens_str = leaves_orig_[cp];
     std::vector<uint16_t> leaf_tokens;
@@ -1760,9 +1755,13 @@ bool Builder::WriteBinary() {
     AppendU32(&tokens_blob_, Utf8Length(t) == 1 ? FirstCp(t) : 0);
   }
   tok_canon_.clear();
+  std::vector<uint16_t> tok_canon_vec;
+  tok_canon_vec.reserve(nt);
   for (const auto& t : tokens_) {
     auto it = tok_id_.find(Canon(t));
-    AppendU16(&tok_canon_, it == tok_id_.end() ? tok_id_[t] : it->second);
+    uint16_t ct = it == tok_id_.end() ? tok_id_[t] : it->second;
+    tok_canon_vec.push_back(ct);
+    AppendU16(&tok_canon_, ct);
   }
   std::set<uint16_t> atomic_ids;
   for (const auto& c : AtomicComponents()) {
@@ -1899,18 +1898,9 @@ bool Builder::WriteBinary() {
       AppendU16(&py_blob_, id);
   }
 
-  py_char_blob_.clear();
-  AppendU16(&py_char_blob_, static_cast<uint16_t>(pinyin_to_chars_.size()));
-  for (const auto& kv : pinyin_to_chars_) {
-    AppendU16(&py_char_blob_, static_cast<uint16_t>(kv.first.size()));
-    AppendBytes(&py_char_blob_, kv.first);
-    AppendU16(&py_char_blob_, static_cast<uint16_t>(kv.second.size()));
-    for (uint32_t id : kv.second)
-      AppendU32(&py_char_blob_, id);
-  }
-
   post_.clear();
   std::map<uint16_t, std::vector<KeyTmp>> by_token;
+  std::vector<uint32_t> post_mult1_by_tok(nt, 0);
   uint32_t bitset_bytes = ((n + 63) / 64) * 8;
   uint32_t bitmap_threshold =
       std::max<uint32_t>(kPostingHead, bitset_bytes / 4);
@@ -1962,6 +1952,8 @@ bool Builder::WriteBinary() {
       for (uint64_t w : words)
         AppendU64(&post_, w);
     }
+    if (mult == 1)
+      post_mult1_by_tok[tok->second] = cnt;
     by_token[tok->second].push_back({static_cast<uint8_t>(mult & 0xFF),
                                      head_off, head_cnt, full_off, cnt, kind});
   }
@@ -1988,6 +1980,275 @@ bool Builder::WriteBinary() {
   }
   key_lookup_[nt] = static_cast<uint32_t>(key_rec_.size() / 20);
 
+  // PY_CHAR：部件优先排序（先按 top_leaf_df / post_df，再按 (-freq, cp)）。
+  std::vector<uint32_t> leaf_df(nt, 0);
+  for (uint32_t i = 0; i < n; ++i) {
+    uint32_t cp = chars_[i];
+    std::vector<uint16_t> seen_t;
+    for (const auto& c : leaves_canon_[cp]) {
+      uint16_t ct = tok_canon_vec[tok_id_[c]];
+      if (std::find(seen_t.begin(), seen_t.end(), ct) == seen_t.end()) {
+        seen_t.push_back(ct);
+        leaf_df[ct] += 1;
+      }
+    }
+  }
+  for (auto& kv : pinyin_to_chars_) {
+    std::sort(kv.second.begin(), kv.second.end(), [&](uint32_t a, uint32_t b) {
+      auto key = [&](uint32_t cid) {
+        uint16_t ctok = char_to_tok[cid];
+        uint32_t ldf = 0;
+        uint32_t pdf = 0;
+        if (ctok < nt) {
+          uint16_t ct = tok_canon_vec[ctok];
+          ldf = leaf_df[ct];
+          pdf = std::max(post_mult1_by_tok[ctok], post_mult1_by_tok[ct]);
+        }
+        int has_leaf = ldf > 0 ? 1 : 0;
+        int has_post = pdf > 0 ? 1 : 0;
+        int64_t score =
+            static_cast<int64_t>(ldf) * 8 + static_cast<int64_t>(pdf);
+        return std::make_tuple(-has_leaf, -has_post, -score, cid);
+      };
+      return key(a) < key(b);
+    });
+  }
+
+  py_char_blob_.clear();
+  AppendU16(&py_char_blob_, static_cast<uint16_t>(pinyin_to_chars_.size()));
+  for (const auto& kv : pinyin_to_chars_) {
+    AppendU16(&py_char_blob_, static_cast<uint16_t>(kv.first.size()));
+    AppendBytes(&py_char_blob_, kv.first);
+    AppendU16(&py_char_blob_, static_cast<uint16_t>(kv.second.size()));
+    for (uint32_t id : kv.second)
+      AppendU32(&py_char_blob_, id);
+  }
+
+  // PY_POST (IDS5)：基于 PY 部件读音表的音节级倒排位图/数组，含跨字重数 1..4。
+  const uint32_t num_py = static_cast<uint32_t>(pinyin_to_comps_.size());
+  std::vector<std::vector<uint16_t>> py_tok_lists(num_py);
+  std::vector<std::vector<uint16_t>> self_pys_by_tok(nt);
+  {
+    uint16_t p_i = 0;
+    for (const auto& kv : pinyin_to_comps_) {
+      std::set<uint16_t> id_set;
+      for (const auto& comp : kv.second) {
+        auto it = tok_id_.find(comp);
+        if (it != tok_id_.end())
+          id_set.insert(it->second);
+        auto c2 = tok_id_.find(Canon(comp));
+        if (c2 != tok_id_.end())
+          id_set.insert(c2->second);
+      }
+      py_tok_lists[p_i].assign(id_set.begin(), id_set.end());
+      for (uint16_t tk : py_tok_lists[p_i])
+        self_pys_by_tok[tk].push_back(p_i);
+      ++p_i;
+    }
+  }
+  std::vector<std::vector<uint16_t>> self_pys(n);
+  for (uint32_t cid = 0; cid < n; ++cid) {
+    uint16_t ctok = char_to_tok[cid];
+    if (ctok >= nt)
+      continue;
+    uint16_t ct = tok_canon_vec[ctok];
+    if (ct == ctok) {
+      self_pys[cid] = self_pys_by_tok[ctok];
+    } else {
+      std::set<uint16_t> merged(self_pys_by_tok[ctok].begin(),
+                                self_pys_by_tok[ctok].end());
+      merged.insert(self_pys_by_tok[ct].begin(), self_pys_by_tok[ct].end());
+      self_pys[cid].assign(merged.begin(), merged.end());
+    }
+  }
+  std::vector<std::vector<std::vector<uint32_t>>> trees_of_cid(n);
+  for (uint32_t cid = 0; cid < n; ++cid) {
+    uint32_t cp = chars_[cid];
+    auto add_tree = [&](const std::vector<std::string>& lv) {
+      std::vector<uint32_t> sub;
+      sub.reserve(lv.size());
+      for (const auto& c : lv) {
+        if (!IsSingleChar(c))
+          continue;
+        auto it = id_of_cp_.find(FirstCp(c));
+        if (it != id_of_cp_.end())
+          sub.push_back(it->second);
+      }
+      if (sub.size() > 1 || (sub.size() == 1 && sub[0] != cid))
+        trees_of_cid[cid].push_back(std::move(sub));
+    };
+    add_tree(leaves_orig_[cp]);
+    auto ait = alt_trees_by_cp_.find(cp);
+    if (ait != alt_trees_by_cp_.end()) {
+      for (const auto& alt : ait->second)
+        add_tree(alt.leaves);
+    }
+  }
+
+  using PyCounts = std::vector<std::pair<uint16_t, uint8_t>>;
+  std::vector<PyCounts> dp_memo(n);
+  std::vector<uint8_t> dp_done(n, 0);
+  std::vector<uint8_t> dp_visiting(n, 0);
+  auto self_counts = [&](uint32_t cid) {
+    PyCounts out;
+    out.reserve(self_pys[cid].size());
+    for (uint16_t p_i : self_pys[cid])
+      out.emplace_back(p_i, 1);
+    return out;
+  };
+  std::function<PyCounts(uint32_t)> dp_py_counts =
+      [&](uint32_t cid) -> PyCounts {
+    if (dp_done[cid])
+      return dp_memo[cid];
+    if (dp_visiting[cid] || trees_of_cid[cid].empty())
+      return self_counts(cid);
+    dp_visiting[cid] = 1;
+    std::map<uint16_t, uint8_t> best;
+    for (uint16_t p_i : self_pys[cid])
+      best[p_i] = 1;
+    for (const auto& tree : trees_of_cid[cid]) {
+      std::map<uint16_t, uint32_t> acc;
+      for (uint32_t sub : tree) {
+        PyCounts sub_c = dp_py_counts(sub);
+        for (const auto& kv : sub_c)
+          acc[kv.first] += kv.second;
+      }
+      for (const auto& kv : acc) {
+        uint8_t v = kv.second > 4 ? 4 : static_cast<uint8_t>(kv.second);
+        auto it = best.find(kv.first);
+        if (it == best.end() || v > it->second)
+          best[kv.first] = v;
+      }
+    }
+    dp_visiting[cid] = 0;
+    PyCounts res;
+    res.reserve(best.size());
+    for (const auto& kv : best)
+      res.emplace_back(kv.first, kv.second);
+    dp_memo[cid] = res;
+    dp_done[cid] = 1;
+    return res;
+  };
+
+  const uint32_t n_words = bitset_bytes / 8;
+  std::vector<std::vector<std::vector<uint64_t>>> py_bitmaps(
+      num_py, std::vector<std::vector<uint64_t>>(4));
+  auto ensure_bm = [&](uint32_t p_i, int m_idx) -> std::vector<uint64_t>& {
+    auto& bm = py_bitmaps[p_i][m_idx];
+    if (bm.empty())
+      bm.assign(n_words, 0);
+    return bm;
+  };
+  for (uint32_t cid = 0; cid < n; ++cid) {
+    PyCounts d = dp_py_counts(cid);
+    for (const auto& kv : d) {
+      uint16_t p_i = kv.first;
+      uint8_t c_val = kv.second;
+      for (int m = 1; m <= c_val; ++m) {
+        ensure_bm(p_i, m - 1)[cid >> 6] |= (1ull << (cid & 63));
+      }
+    }
+  }
+  auto or_post_into = [&](const KeyTmp& rec, std::vector<uint64_t>& bm) {
+    if (rec.kind == 0) {
+      const uint8_t* p = post_.data() + rec.full_off;
+      for (uint32_t k = 0; k < rec.full_cnt; ++k) {
+        uint32_t id = static_cast<uint32_t>(p[k * 4]) |
+                      (static_cast<uint32_t>(p[k * 4 + 1]) << 8) |
+                      (static_cast<uint32_t>(p[k * 4 + 2]) << 16) |
+                      (static_cast<uint32_t>(p[k * 4 + 3]) << 24);
+        if (id < n)
+          bm[id >> 6] |= (1ull << (id & 63));
+      }
+    } else {
+      const uint8_t* p = post_.data() + rec.full_off;
+      for (uint32_t w = 0; w < n_words; ++w) {
+        uint64_t v = 0;
+        for (int b = 0; b < 8; ++b)
+          v |= (static_cast<uint64_t>(p[w * 8 + b]) << (8 * b));
+        bm[w] |= v;
+      }
+    }
+  };
+  for (uint32_t p_i = 0; p_i < num_py; ++p_i) {
+    for (uint16_t tk : py_tok_lists[p_i]) {
+      auto bit = by_token.find(tk);
+      if (bit == by_token.end())
+        continue;
+      for (const auto& rec : bit->second) {
+        if (rec.mult >= 1 && rec.mult <= 4 && rec.full_cnt > 0)
+          or_post_into(rec, ensure_bm(p_i, rec.mult - 1));
+      }
+    }
+  }
+
+  py_post_data_blob_.clear();
+  py_post_rec_blob_.clear();
+  AppendU16(&py_post_rec_blob_, static_cast<uint16_t>(num_py));
+  AppendU16(&py_post_rec_blob_, 0);
+  std::vector<uint32_t> py_rec_lookup(num_py + 1, 0);
+  std::vector<uint8_t> py_rec_entries;
+  for (uint32_t p_i = 0; p_i < num_py; ++p_i) {
+    py_rec_lookup[p_i] = static_cast<uint32_t>(py_rec_entries.size() / 12);
+    for (int m = 1; m <= 4; ++m) {
+      const auto& bm = py_bitmaps[p_i][m - 1];
+      if (bm.empty())
+        continue;
+      uint32_t cnt = 0;
+      for (uint32_t w = 0; w < n_words; ++w) {
+        uint64_t bits = bm[w];
+        while (bits) {
+          uint32_t bit = 0;
+          uint64_t tbits = bits;
+          while ((tbits & 1ull) == 0) {
+            tbits >>= 1;
+            ++bit;
+          }
+          uint32_t id = (w << 6) + bit;
+          if (id < n)
+            ++cnt;
+          bits &= (bits - 1);
+        }
+      }
+      if (cnt == 0)
+        continue;
+      while (py_post_data_blob_.size() % 8)
+        py_post_data_blob_.push_back(0);
+      uint32_t off = static_cast<uint32_t>(py_post_data_blob_.size());
+      uint8_t kind = cnt > bitmap_threshold ? 1 : 0;
+      if (kind == 0) {
+        for (uint32_t w = 0; w < n_words; ++w) {
+          uint64_t bits = bm[w];
+          while (bits) {
+            uint32_t bit = 0;
+            uint64_t tbits = bits;
+            while ((tbits & 1ull) == 0) {
+              tbits >>= 1;
+              ++bit;
+            }
+            uint32_t id = (w << 6) + bit;
+            if (id < n)
+              AppendU32(&py_post_data_blob_, id);
+            bits &= (bits - 1);
+          }
+        }
+      } else {
+        for (uint64_t w : bm)
+          AppendU64(&py_post_data_blob_, w);
+      }
+      py_rec_entries.push_back(static_cast<uint8_t>(m));
+      py_rec_entries.push_back(kind);
+      AppendU16(&py_rec_entries, 0);
+      AppendU32(&py_rec_entries, off);
+      AppendU32(&py_rec_entries, cnt);
+    }
+  }
+  py_rec_lookup[num_py] = static_cast<uint32_t>(py_rec_entries.size() / 12);
+  for (uint32_t v : py_rec_lookup)
+    AppendU32(&py_post_rec_blob_, v);
+  py_post_rec_blob_.insert(py_post_rec_blob_.end(), py_rec_entries.begin(),
+                           py_rec_entries.end());
+
   var_off_blob_.clear();
   for (uint32_t w : var_mask_)
     AppendU32(&var_off_blob_, w);
@@ -2003,13 +2264,18 @@ bool Builder::WriteBinary() {
     const std::vector<uint8_t>* data;
   };
   const std::vector<Section> sections = {
-      {3, &chars_blob_},    {1, &cp2id_},        {12, &kl},
-      {13, &key_rec_},      {10, &tokens_blob_}, {17, &tok_canon_},
-      {18, &atomic_set_},   {11, &py_blob_},     {20, &py_char_blob_},
-      {6, &leaves_},        {7, &atoms_},        {19, &leaf_struct_},
-      {21, &leaf_idx_},     {22, &alt_off_blob_}, {23, &alt_blob_},
-      {14, &post_},         {4, &cold_idx_},     {9, &cold_},
-      {15, &var_off_blob_}, {16, &var_blob_},    {2, &id2cp_},
+      {3, &chars_blob_},        {1, &cp2id_},
+      {12, &kl},                {13, &key_rec_},
+      {10, &tokens_blob_},      {17, &tok_canon_},
+      {18, &atomic_set_},       {11, &py_blob_},
+      {20, &py_char_blob_},     {24, &py_post_rec_blob_},
+      {25, &py_post_data_blob_}, {6, &leaves_},
+      {7, &atoms_},             {19, &leaf_struct_},
+      {21, &leaf_idx_},         {22, &alt_off_blob_},
+      {23, &alt_blob_},         {14, &post_},
+      {4, &cold_idx_},          {9, &cold_},
+      {15, &var_off_blob_},     {16, &var_blob_},
+      {2, &id2cp_},
   };
 
   const uint32_t header_size = 32;
@@ -2031,8 +2297,8 @@ bool Builder::WriteBinary() {
   header.push_back('I');
   header.push_back('D');
   header.push_back('S');
-  header.push_back('4');
-  AppendU16(&header, static_cast<uint16_t>(kIds4Version));
+  header.push_back('5');
+  AppendU16(&header, static_cast<uint16_t>(kIds5Version));
   // flags bit 0 (1): char id is pre-sorted by (-freq, cp)
   AppendU16(&header, 1);
   AppendU32(&header, kMaxCp);
@@ -2084,9 +2350,9 @@ bool IsCurrentIdsDataFile(const fs::path& path) {
   in.read(reinterpret_cast<char*>(buf), sizeof(buf));
   if (in.gcount() != static_cast<std::streamsize>(sizeof(buf)))
     return false;
-  if (std::memcmp(buf, "IDS4", 4) != 0)
+  if (std::memcmp(buf, "IDS5", 4) != 0)
     return false;
-  return buf[4] == 4 && buf[5] == 0;
+  return buf[4] == 5 && buf[5] == 0;
 }
 
 IdsDataBuildResult BuildIdsData(const IdsDataBuildOptions& options) {

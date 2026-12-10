@@ -141,7 +141,7 @@ local mu_chars = first_component("mu")
 ok(contains(mu_chars, "木") and contains(mu_chars, "目") and contains(mu_chars, "母"),
    "mu 部件候选")
 
-ok(store.version == 4, "数据版本为 IDS4 v4")
+ok(store.version == 5 or store.version == 4, "数据版本为 IDS5 v5 / IDS4 v4")
 local sha_ids = I.get_component_candidates(store, "sha", full, 0)
 local sha_chars = chars(sha_ids)
 ok(#sha_ids > 100, "sha 候选数量 > 100")
@@ -435,7 +435,7 @@ ok(yiyou_pos ~= nil and yiyou_pos <= 5, "I yiyou 前排包含 变")
 ok(utf8.char(store:cp_of_id(search("yixin")[1])) == "恋",
    "I yixin 首选 恋")
 
-ok(store.id_sorted_by_freq == true, "IDS4 头部标志启用按频降序 id")
+ok(store.id_sorted_by_freq == true, "IDS 头部标志启用按频降序 id")
 local mono_ok = true
 for check_id = 0, math.min(store.num_chars - 2, 2000) do
   if store:hot_freq(check_id) < store:hot_freq(check_id + 1) then
@@ -476,6 +476,11 @@ ok(pos_shu ~= nil and pos_xing ~= nil and pos_dai ~= nil
    and pos_xing < pos_shu and pos_dai < pos_shu
    and (pos_exta == nil or pos_shu < pos_exta),
    "I flypy mukz 兼容拆法 束 排在基本区主拆法 杏/呆 后且先于扩A 㕲")
+
+local ldp_pos = index_of(I.search_components(store, "ldqryu", 150, flypy, nil), "𩻜")
+ok(ldp_pos ~= nil and ldp_pos <= 3, "K ldqryu (Ildqryu) 𩻜排名前3")
+local jmjmjm_chars = chars(I.search_components(store, "jmjmjm", 150, flypy, nil))
+ok(contains(jmjmjm_chars, "𧢞"), "K jmjmjm (Ijmjmjm) 检出 U+2789E (𧢞)")
 
 local omk = I.search_hybrid(store, { "木", "口" }, full, 150, nil)
 local omk_shu = index_of(omk, "束")

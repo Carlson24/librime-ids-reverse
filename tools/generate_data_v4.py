@@ -71,6 +71,9 @@ EQUIV_GROUPS = [
     {'貝', '贝'},
     {'頁', '页'},
     {'風', '风'},
+    {'飛', '飞'},
+    {'黽', '黾'},
+    {'齊', '齐'},
     {'齒', '齿'},
     {'日', '曰'},
     {'長', '长', '⻑', '镸'},
@@ -79,7 +82,7 @@ EQUIV_GROUPS = [
     {'丿', '㇒', '㇓'},                                # 撇
     {'一', '㇐'},                                # 横
     {'丨', '㇑', '亅', '㇚'},                                # 竖
-    {'丶', '㇔', '㇣'},                          # 点
+    {'丶', '㇔'},                                # 点（㇣ 为圈，不混入点）
     {'乀', '乁', '㇏'},                          # 捺
     {'乙', '乚', '乛', '𠃊', '𠃍', '𠃋', '𠃌', '㇄', '㇅', '㇆', '㇇', '㇈', '㇉', '㇊', '㇋', '㇌', '㇍', '㇎', '㇕', '㇖', '㇗', '㇘', '㇛', '㇜', '㇞', '㇟', '㇠', '㇡', '㇢', '㇂', '㇁', '㇃'}, # 折/弯/钩
     {'㇀', '㇙', '㇝'},                                      # 提
@@ -1096,7 +1099,7 @@ def main():
         "艹": "⺾", "艸": "⺾", "⺾": "⺾", "⻀": "⺾", "草": "⺾",
         "礻": "⺬", "示": "⺬", "⺬": "⺬",
         "衤": "⺭", "衣": "⺭", "⺭": "⺭", "𧘇": "⺭",
-        "釒": "⻐", "金": "⻐", "钅": "⻐", "⻐": "⻐", "⻑": "⻐",
+        "釒": "⻐", "金": "⻐", "钅": "⻐", "⻐": "⻐",
         "飠": "⻠", "食": "⻠", "饣": "⻠", "⻠": "⻠", "⻡": "⻠", "𩙿": "⻠",
         "糹": "⺰", "糸": "⺰", "纟": "⺰", "⺰": "⺰", "⺱": "⺰", "丝": "⺰",
         "犭": "⺲", "犬": "⺲", "⺲": "⺲",
@@ -1129,7 +1132,7 @@ def main():
         "黽": "黾", "黾": "黾",
         "齊": "齐", "齐": "齐",
         "齒": "齿", "齿": "齿",
-        "長": "长", "长": "长",
+        "長": "长", "长": "长", "⻑": "长",
         "亦": "亦", "𰁜": "亦",
         "撇": "㇒", "丿": "㇒", "㇒": "㇒",
         "横": "㇐", "一": "㇐", "㇐": "㇐",
@@ -1236,26 +1239,6 @@ def main():
                     pass
         return readings
 
-    pinyin_to_chars = collections.defaultdict(set)
-    for i, cp in enumerate(chars):
-        ch = chr(cp)
-        for py in char_readings(ch, cp):
-            pinyin_to_chars[py].add(i)
-    # 合并既有部件读音表（RADICAL_PINYIN / excel 表），确保自定义读音也进入
-    # O 模式候选。
-    for py, comps in pinyin_to_comps.items():
-        for comp in comps:
-            if len(comp) != 1:
-                continue
-            cid = id_of_cp.get(ord(comp))
-            if cid is not None:
-                pinyin_to_chars[py].add(cid)
-    for py, ids in list(pinyin_to_chars.items()):
-        pinyin_to_chars[py] = sorted(
-            ids, key=lambda cid: (-freq_by_cp.get(chars[cid], 0), cid))
-    print(f"PY_CHAR: {len(pinyin_to_chars)} pinyin keys, "
-          f"{sum(len(v) for v in pinyin_to_chars.values())} char entries.")
-
     # ---- 预计算顶层叶子 / 原子部件（与运行时语义一致）----
     primary_ids = {}
     for cp in chars:
@@ -1281,28 +1264,32 @@ def main():
             return [c]
         return lv
 
-    # 与运行时 AtomicDecomposition 的“每顶层字符一份 cache”语义一致。
+    # 深度无关的组合原子分解（展开至原子部件集合，带环检测），
+    # 避免深层嵌套部件（如 𩻜 中的 來→从）与查询侧深度 0 分解不一致。
+    ATOM_MAX_DEPTH = 8
+
     def atom_decomp_top(cp):
         cache = {}
+        visiting = set()
 
         def rec(c, depth):
             if c in cache:
                 return cache[c]
-            if depth > 2 or c in ATOMIC_COMPONENTS:
-                r = [c]
-                cache[c] = r
-                return r
+            if depth > ATOM_MAX_DEPTH or c in visiting or c in ATOMIC_COMPONENTS:
+                return [c]
             lv = top_leaves_canon(c)
             if len(lv) <= 1:
                 r = [c]
                 cache[c] = r
                 return r
+            visiting.add(c)
             out = []
             for leaf in lv:
-                if leaf == c:
+                if leaf == c or leaf in visiting:
                     out.append(leaf)
                 else:
                     out.extend(rec(leaf, depth + 1))
+            visiting.remove(c)
             cache[c] = out
             return out
 
@@ -1314,25 +1301,26 @@ def main():
 
     def atom_decomp_leaves(raw_leaves):
         cache = {}
+        visiting = set()
 
         def rec(c, depth):
             if c in cache:
                 return cache[c]
-            if depth > 2 or c in ATOMIC_COMPONENTS:
-                r = [c]
-                cache[c] = r
-                return r
+            if depth > ATOM_MAX_DEPTH or c in visiting or c in ATOMIC_COMPONENTS:
+                return [c]
             lv = top_leaves_canon(c)
             if len(lv) <= 1:
                 r = [c]
                 cache[c] = r
                 return r
+            visiting.add(c)
             out = []
             for leaf in lv:
-                if leaf == c:
+                if leaf == c or leaf in visiting:
                     out.append(leaf)
                 else:
                     out.extend(rec(leaf, depth + 1))
+            visiting.remove(c)
             cache[c] = out
             return out
 
@@ -1585,17 +1573,6 @@ def main():
         for t in ids:
             PB += struct.pack('<H', t)
 
-    # ---- PY_CHAR: pinyin -> all character ids (heteronyms, freq-desc) ----
-    pc_items = sorted(pinyin_to_chars.items())
-    PC = bytearray()
-    PC += struct.pack('<H', len(pc_items))
-    for py, cids in pc_items:
-        pbs = py.encode('utf-8')
-        PC += struct.pack('<H', len(pbs)); PC += pbs
-        PC += struct.pack('<H', len(cids))
-        for cid in cids:
-            PC += struct.pack('<I', cid)
-
     # ---- KEY_LOOKUP / KEY_REC / POST ----
     K = 1024
     BITSET_BYTES = ((N + 63) // 64) * 8
@@ -1608,6 +1585,8 @@ def main():
             POST.append(0)
 
     by_token = {}
+    post_mult1_by_tok = {}
+    post_all_by_tok = {}
     for key in sorted(sorted_inverted.keys()):
         base = key
         mult = 1
@@ -1619,6 +1598,7 @@ def main():
                 continue
         if base not in tok_id:
             continue
+        t_id = tok_id[base]
         ids = [id_of_cp[ord(ch)] for ch in sorted_inverted[key] if ord(ch) in id_of_cp]
         cnt = len(ids)
         head_ids = ids[:K]
@@ -1629,8 +1609,9 @@ def main():
         kind = 1 if cnt > BITMAP_THRESHOLD else 0
         align8()
         full_off = len(POST)
+        sorted_ids = sorted(ids)
         if kind == 0:
-            for x in sorted(ids):
+            for x in sorted_ids:
                 POST += struct.pack('<I', x)
         else:
             words = [0] * (BITSET_BYTES // 8)
@@ -1638,7 +1619,10 @@ def main():
                 words[x >> 6] |= (1 << (x & 63))
             for w in words:
                 POST += struct.pack('<Q', w)
-        by_token.setdefault(tok_id[base], []).append(
+        if mult == 1:
+            post_mult1_by_tok[t_id] = cnt
+        post_all_by_tok[(t_id, mult)] = sorted_ids
+        by_token.setdefault(t_id, []).append(
             (mult, head_off, len(head_ids), full_off, cnt, kind))
 
     KEY_LOOKUP = [0] * (NT + 1)
@@ -1650,6 +1634,174 @@ def main():
             KEY_REC += struct.pack('<BBHIIII', mult & 0xFF, kind & 0xFF, 0,
                                    head_off, head_cnt, full_off, full_cnt)
     KEY_LOOKUP[NT] = len(KEY_REC) // 20
+
+    # ---- PY_CHAR: 部件优先排序（先按 top_leaf_df / post_df，再按字频）----
+    tok_canon_arr = [tok_id.get(C2of(t), tok_id[t]) for t in tokens]
+    char_to_tok = [65535] * N
+    leaf_df = [0] * NT
+    for i, cp in enumerate(chars):
+        ch = chr(cp)
+        ctok = tok_id.get(ch, tok_id.get(C2of(ch), 65535))
+        char_to_tok[i] = ctok
+        seen_t = set()
+        for c in leaves_canon[cp]:
+            ct = tok_canon_arr[tok_id[c]]
+            if ct not in seen_t:
+                seen_t.add(ct)
+                leaf_df[ct] += 1
+
+    pinyin_to_chars = collections.defaultdict(set)
+    for i, cp in enumerate(chars):
+        ch = chr(cp)
+        for py in char_readings(ch, cp):
+            pinyin_to_chars[py].add(i)
+    for py, comps in pinyin_to_comps.items():
+        for comp in comps:
+            if len(comp) != 1:
+                continue
+            cid = id_of_cp.get(ord(comp))
+            if cid is not None:
+                pinyin_to_chars[py].add(cid)
+
+    def py_char_sort_key(cid):
+        ctok = char_to_tok[cid]
+        if ctok < NT:
+            ct = tok_canon_arr[ctok]
+            ldf = leaf_df[ct]
+            pdf = max(post_mult1_by_tok.get(ctok, 0), post_mult1_by_tok.get(ct, 0))
+        else:
+            ldf = 0
+            pdf = 0
+        return (-(1 if ldf > 0 else 0), -(1 if pdf > 0 else 0), -(ldf * 8 + pdf), cid)
+
+    for py, ids in list(pinyin_to_chars.items()):
+        pinyin_to_chars[py] = sorted(ids, key=py_char_sort_key)
+    print(f"PY_CHAR: {len(pinyin_to_chars)} pinyin keys, "
+          f"{sum(len(v) for v in pinyin_to_chars.values())} char entries.")
+
+    pc_items = sorted(pinyin_to_chars.items())
+    PC = bytearray()
+    PC += struct.pack('<H', len(pc_items))
+    for py, cids in pc_items:
+        pbs = py.encode('utf-8')
+        PC += struct.pack('<H', len(pbs)); PC += pbs
+        PC += struct.pack('<H', len(cids))
+        for cid in cids:
+            PC += struct.pack('<I', cid)
+
+    # ---- PY_POST (IDS5: 基于 PY 部件读音表的音节级倒排，含跨字重数 1..4) ----
+    self_pys_by_tok = [[] for _ in range(NT)]
+    py_tok_lists = []
+    for py_idx, (py, comps) in enumerate(py_items):
+        ids_set = set()
+        for c in comps:
+            if c in tok_id:
+                ids_set.add(tok_id[c])
+            c2 = C2of(c)
+            if c2 in tok_id:
+                ids_set.add(tok_id[c2])
+        tlist = sorted(ids_set)
+        py_tok_lists.append(tlist)
+        for tk in tlist:
+            self_pys_by_tok[tk].append(py_idx)
+
+    trees_of_cid = [[] for _ in range(N)]
+    for cid, cp in enumerate(chars):
+        prim = [id_of_cp[ord(c)] for c in leaves_orig[cp] if len(c) == 1 and ord(c) in id_of_cp]
+        if len(prim) > 1 or (len(prim) == 1 and prim[0] != cid):
+            trees_of_cid[cid].append(prim)
+        for alt_clean, _ in alt_trees_by_cp.get(cp, ()):
+            ap = [id_of_cp[ord(c)] for c in alt_clean if len(c) == 1 and ord(c) in id_of_cp]
+            if len(ap) > 1 or (len(ap) == 1 and ap[0] != cid):
+                trees_of_cid[cid].append(ap)
+
+    def self_pys_of_cid(cid):
+        ctok = char_to_tok[cid]
+        if ctok >= NT:
+            return ()
+        ct = tok_canon_arr[ctok]
+        if ct == ctok:
+            return tuple(self_pys_by_tok[ctok])
+        merged = set(self_pys_by_tok[ctok])
+        merged.update(self_pys_by_tok[ct])
+        return tuple(sorted(merged))
+
+    self_py_tuples = [self_pys_of_cid(cid) for cid in range(N)]
+    dp_memo = [None] * N
+    dp_visiting = [False] * N
+
+    def dp_py_counts(cid):
+        m = dp_memo[cid]
+        if m is not None:
+            return m
+        sp = self_py_tuples[cid]
+        if dp_visiting[cid] or not trees_of_cid[cid]:
+            return {p: 1 for p in sp}
+        dp_visiting[cid] = True
+        best = {p: 1 for p in sp}
+        for tree in trees_of_cid[cid]:
+            acc = {}
+            for sub in tree:
+                d = dp_py_counts(sub)
+                for p_i, c_v in d.items():
+                    acc[p_i] = acc.get(p_i, 0) + c_v
+            for p_i, c_v in acc.items():
+                if c_v > 4:
+                    c_v = 4
+                if c_v > best.get(p_i, 0):
+                    best[p_i] = c_v
+        dp_visiting[cid] = False
+        dp_memo[cid] = best
+        return best
+
+    num_py = len(py_items)
+    py_mult_sets = [[set(), set(), set(), set()] for _ in range(num_py)]
+    for cid in range(N):
+        d = dp_py_counts(cid)
+        for p_i, cnt_val in d.items():
+            for m in range(1, cnt_val + 1):
+                py_mult_sets[p_i][m - 1].add(cid)
+
+    for p_i, tlist in enumerate(py_tok_lists):
+        for tk in tlist:
+            for m in (1, 2, 3, 4):
+                arr = post_all_by_tok.get((tk, m))
+                if arr:
+                    py_mult_sets[p_i][m - 1].update(arr)
+
+    PY_POST_DATA = bytearray()
+    PY_POST_REC = bytearray()
+    PY_POST_REC += struct.pack('<HH', num_py, 0)
+    py_rec_lookup = [0] * (num_py + 1)
+    py_rec_entries = bytearray()
+    n_words = BITSET_BYTES // 8
+    for p_i in range(num_py):
+        py_rec_lookup[p_i] = len(py_rec_entries) // 12
+        for m in (1, 2, 3, 4):
+            s = py_mult_sets[p_i][m - 1]
+            if not s:
+                continue
+            cnt = len(s)
+            while len(PY_POST_DATA) % 8:
+                PY_POST_DATA.append(0)
+            off = len(PY_POST_DATA)
+            kind = 1 if cnt > BITMAP_THRESHOLD else 0
+            if kind == 0:
+                for x in sorted(s):
+                    PY_POST_DATA += struct.pack('<I', x)
+            else:
+                words = [0] * n_words
+                for x in s:
+                    words[x >> 6] |= (1 << (x & 63))
+                for w in words:
+                    PY_POST_DATA += struct.pack('<Q', w)
+            py_rec_entries += struct.pack('<BBHII', m, kind, 0, off, cnt)
+    py_rec_lookup[num_py] = len(py_rec_entries) // 12
+    for x in py_rec_lookup:
+        PY_POST_REC += struct.pack('<I', x)
+    PY_POST_REC += py_rec_entries
+    print(f"PY_POST: {num_py} pinyins, {len(py_rec_entries)//12} entries, "
+          f"data={len(PY_POST_DATA)/1024/1024:.2f} MB")
 
     KL = b''.join(struct.pack('<I', x) for x in KEY_LOOKUP)
     CANON = bytes(TOK_CANON)
@@ -1663,6 +1815,7 @@ def main():
         (12, KL), (13, bytes(KEY_REC)),
         (10, bytes(TB)), (17, CANON), (18, bytes(AS)), (11, bytes(PB)),
         (20, bytes(PC)),
+        (24, bytes(PY_POST_REC)), (25, bytes(PY_POST_DATA)),
         (6, bytes(LEAVES)), (7, bytes(ATOMS)), (19, bytes(LS)), (21, LEAF_IDX),
         (22, ALT_OFF_BLOB), (23, bytes(ALT_DATA)),
         (14, bytes(POST)),
@@ -1683,7 +1836,7 @@ def main():
         blobs.append((offset, data))
         offset += len(data)
     # flags bit 0 (1): char id is pre-sorted by (-freq, cp)
-    header = struct.pack('<4sHHIIIIII', b'IDS4', 4, 1, MAX_CP, N,
+    header = struct.pack('<4sHHIIIIII', b'IDS5', 5, 1, MAX_CP, N,
                          len(KEY_REC) // 20, len(sections), 0, 0)
 
     out = data_path("ids_data.bin")

@@ -421,17 +421,34 @@ local function create_search_module(text, store_mod)
     return result
   end
 
-  local function keys_for_term(store, term, count, codec, allow_prefix)
+  local function keys_for_term(store, term, count, codec, allow_prefix,
+                               use_py_post)
     local keys = {}
     local function add_token(t)
       local e = store:find_key_by_token(t, count)
       if not e and count > 1 then e = store:find_key_by_token(t, 1) end
       if e then keys[#keys + 1] = e end
     end
+    local function add_py_post(py)
+      if not use_py_post or not store.has_py_post then return false end
+      local m = count > 4 and 4 or count
+      local e = store:find_py_post(py, m)
+      if e then
+        keys[#keys + 1] = e
+        return true
+      end
+      if count > 1 and store:find_py_post(py, 1) ~= nil then
+        return true
+      end
+      return false
+    end
     local t = store:find_token(term)
     if t ~= nil then
       add_token(t)
       if #keys > 0 then return keys end
+    end
+    if use_py_post and store.has_py_post and is_ascii_alpha_only(term) then
+      if add_py_post(ascii_lower(term)) then return keys end
     end
     local pit = store.py_map[term]
     if pit then
@@ -444,15 +461,17 @@ local function create_search_module(text, store_mod)
        or not is_ascii_alpha_only(term) then
       return keys
     end
-    -- I 模式前缀码：term 仅为编码前缀时展开为所有以它开头的部件 token。
+    -- I 模式前缀码：优先使用 PY_POST 折叠前缀音节。
     local expanded = {}
     for _, pinyin in ipairs(codec:decode_prefix(ascii_lower(term))) do
-      local tokens = store.py_map[pinyin]
-      if tokens then
-        for _, token in ipairs(tokens) do
-          if not expanded[token] then
-            expanded[token] = true
-            add_token(token)
+      if not add_py_post(pinyin) then
+        local tokens = store.py_map[pinyin]
+        if tokens then
+          for _, token in ipairs(tokens) do
+            if not expanded[token] then
+              expanded[token] = true
+              add_token(token)
+            end
           end
         end
       end
@@ -482,7 +501,8 @@ local function create_search_module(text, store_mod)
   end
 
   local function intersect_postings(store, terms, counts, codec, allow_prefix,
-                                    keep_k, allowed_words, exclude_entries)
+                                    keep_k, allowed_words, exclude_entries,
+                                    use_py_post)
     if #terms == 0 then return {}, false end
     local term_keys = {}
     local seed_index, seed_size = 1, math.maxinteger
@@ -491,7 +511,8 @@ local function create_search_module(text, store_mod)
     for i, term in ipairs(terms) do
       local tk = { entries = {}, total = 0 }
       local seen_keys = {}
-      for _, e in ipairs(keys_for_term(store, term, counts[i], codec, allow_prefix)) do
+      for _, e in ipairs(keys_for_term(store, term, counts[i], codec,
+                                       allow_prefix, use_py_post)) do
         if not seen_keys[e] then
           seen_keys[e] = true
           if e and e.full_cnt > 0 then
@@ -568,8 +589,9 @@ local function create_search_module(text, store_mod)
         if i ~= seed_index then
           local other = term_keys[i].entries[j]
           if other.kind == 0 then
-            other_bufs[i][j] = store:read_slice(store.post_off + other.full_off,
-                                                other.full_cnt * 4)
+            other_bufs[i][j] = store:read_slice(
+                (other.base_off or store.post_off) + other.full_off,
+                other.full_cnt * 4)
           end
         end
       end
@@ -851,7 +873,7 @@ local function create_search_module(text, store_mod)
       if cp ~= 0 then add_id(store:id_of_cp(cp)) end
     end
     for _, term in ipairs(excludes) do
-      for _, e in ipairs(keys_for_term(store, term, 1, codec, false)) do
+      for _, e in ipairs(keys_for_term(store, term, 1, codec, false, true)) do
         if not seen_keys[e] then
           seen_keys[e] = true
           out.postings[#out.postings + 1] = e
@@ -1239,7 +1261,12 @@ local function create_search_module(text, store_mod)
     if pinyin_terms and is_ascii_alpha_only(term) then
       local tokens = store.py_map[ascii_lower(term)]
       if not tokens then return out end
-      for _, t in ipairs(tokens) do push(t) end
+      for _, t in ipairs(tokens) do
+        if store:has_post(t) then
+          push(t)
+          if #out >= limit then break end
+        end
+      end
       return out
     end
     local t = store:resolve_term(term)
@@ -1404,7 +1431,7 @@ local function create_search_module(text, store_mod)
                                            prefix_limit)
     local out, seen = {}, {}
     local function push(t, cap)
-      t = store:canon_token(t)
+      if not store:has_post(t) then return end
       if not seen[t] and #out < cap then
         seen[t] = true
         out[#out + 1] = t
@@ -1444,10 +1471,10 @@ local function create_search_module(text, store_mod)
   end
 
   local function get_token_alt_entry(store, tok_cache, tok_canon, t)
-    local token = (tok_canon and tok_canon[t] ~= nil) and tok_canon[t] or t
-    local cached = tok_cache[token]
+    local cached = tok_cache[t]
     if cached then return cached end
-    local cp = store:token_cp_of(token)
+    local token = (tok_canon and tok_canon[t] ~= nil) and tok_canon[t] or t
+    local cp = store:token_cp_of(t)
     local id = cp ~= 0 and store:id_of_cp(cp) or INVALID_ID
     local atoms = {}
     if id ~= INVALID_ID then
@@ -1480,7 +1507,7 @@ local function create_search_module(text, store_mod)
       c1 = uniq_c[1],
       sig = table.concat(atoms, "\1"),
     }
-    tok_cache[token] = cached
+    tok_cache[t] = cached
     return cached
   end
 
@@ -1491,43 +1518,57 @@ local function create_search_module(text, store_mod)
       tok_cache = {}
       store.token_atomics_cache = tok_cache
     end
+    local group_cache = store.pinyin_group_cache
+    if not group_cache then
+      group_cache = {}
+      store.pinyin_group_cache = group_cache
+    end
+    local codec_tag = codec and tostring(codec.id) or ""
     local tok_canon = store.tok_canon
     local by_term = {}
     for _, term in ipairs(normalized) do
       local alts = by_term[term]
       if not alts then
-        local tokens = expand_pinyin_rank_tokens(store, term, codec,
-                                                 MAX_RANK_EXACT_TOKENS,
-                                                 MAX_RANK_PREFIX_TOKENS)
-        if #tokens == 0 then return nil end
-        local by_tok, by_a1, by_any = {}, {}, {}
-        alts = { by_tok = by_tok, by_a1 = by_a1, by_any = by_any }
-        local n_alts = 0
-        for i = 1, #tokens do
-          local entry = get_token_alt_entry(store, tok_cache, tok_canon,
-                                            tokens[i])
-          if not by_tok[entry.token] then
-            n_alts = n_alts + 1
-            alts[n_alts] = entry
-            by_tok[entry.token] = n_alts
-            local a1 = entry.a1
-            local list1 = by_a1[a1]
-            if not list1 then
-              by_a1[a1] = { entry }
-            else
-              list1[#list1 + 1] = entry
-            end
-            local uniq_t = entry.uniq_t
-            for k = 1, entry.nu do
-              local ut = uniq_t[k]
-              local list_any = by_any[ut]
-              if not list_any then
-                by_any[ut] = { entry }
+        local ck = codec_tag .. "\1" .. term
+        alts = group_cache[ck]
+        if not alts then
+          local tokens = expand_pinyin_rank_tokens(store, term, codec,
+                                                   MAX_RANK_EXACT_TOKENS,
+                                                   MAX_RANK_PREFIX_TOKENS)
+          if #tokens == 0 then return nil end
+          local by_tok, by_a1, by_any, seen_sig = {}, {}, {}, {}
+          alts = { by_tok = by_tok, by_a1 = by_a1, by_any = by_any }
+          local n_alts = 0
+          for i = 1, #tokens do
+            local entry = get_token_alt_entry(store, tok_cache, tok_canon,
+                                              tokens[i])
+            local seen_canon = by_tok[entry.token] ~= nil
+            if not (seen_canon and seen_sig[entry.sig]) then
+              seen_sig[entry.sig] = true
+              n_alts = n_alts + 1
+              alts[n_alts] = entry
+              if not seen_canon then by_tok[entry.token] = n_alts end
+              local a1 = entry.a1
+              local list1 = by_a1[a1]
+              if not list1 then
+                by_a1[a1] = { entry }
               else
-                list_any[#list_any + 1] = entry
+                list1[#list1 + 1] = entry
+              end
+              local uniq_t = entry.uniq_t
+              for k = 1, entry.nu do
+                local ut = uniq_t[k]
+                local list_any = by_any[ut]
+                if not list_any then
+                  by_any[ut] = { entry }
+                else
+                  list_any[#list_any + 1] = entry
+                end
               end
             end
           end
+          if n_alts == 0 then return nil end
+          group_cache[ck] = alts
         end
         by_term[term] = alts
       end
@@ -1904,7 +1945,8 @@ local function create_search_module(text, store_mod)
     }
     local tok_canon = store.tok_canon
     local allow_miss_prune = #normalized >= 2
-    local zero_miss_cap = (prune_cap and prune_cap < 60) and prune_cap or 60
+    local zero_miss_cap = (prune_cap and prune_cap > 0)
+        and (prune_cap > 60 and prune_cap or 60) or 150
     local zero_miss_count = 0
     return rank_with_scorer(store, cands, raw, normalized, exact_ids,
                             ordered_exact_ids, score_limit, function(id)
@@ -2088,45 +2130,92 @@ local function create_search_module(text, store_mod)
     local keep_k = max_results > 600 and max_results or 600
     local cands, pre_filtered
     if #order == 1 then
-      local entries = keys_for_term(store, order[1], counts[1], codec, allow_prefix)
+      local use_py_post = pinyin_terms or store.has_py_post
+      local entries = keys_for_term(store, order[1], counts[1], codec,
+                                    allow_prefix, use_py_post)
+      local function is_blocked(id)
+        if disabled_blocks and disabled_blocks[store:hot_block(id)] then
+          return true
+        end
+        if exclude_entries and contains_excluded(store, exclude_entries, id) then
+          return true
+        end
+        return false
+      end
       if #entries == 1 then
-        cands = store:head_ids(entries[1])
-      else
-        -- 多 entry（如单拼音字或前缀多拼音）：按需分批解包并轮询采集，防止首音节独霸前排与全量解包开销。
+        local e = entries[1]
+        if store.id_sorted_by_freq or e.head_cnt == 0 then
+          cands = {}
+          store:for_each_full(e, function(id)
+            if not is_blocked(id) then
+              cands[#cands + 1] = id
+              if #cands >= keep_k then return false end
+            end
+            return true
+          end)
+          pre_filtered = store.id_sorted_by_freq == true
+        else
+          cands = store:head_ids(e)
+          pre_filtered = false
+        end
+      elseif #entries > 1 then
         cands = {}
         local seen = {}
-        local step = 16
         local cap = math.max(max_results * 16, 1200)
-        local off, exhausted = 0, 0
-        while exhausted < #entries and #cands < cap do
-          exhausted = 0
-          for i = 1, #entries do
-            local e = entries[i]
-            if off >= e.head_cnt then
-              exhausted = exhausted + 1
-            else
-              local h = store:head_ids_slice(e, off, step)
-              for j = 1, #h do
-                local id = h[j]
-                if not seen[id] then
-                  seen[id] = true
-                  cands[#cands + 1] = id
-                  if #cands >= cap then break end
-                end
+        if store.id_sorted_by_freq then
+          local per_entry_cap = math.max(math.floor(cap / #entries), 64)
+          for _, e in ipairs(entries) do
+            local taken = 0
+            store:for_each_full(e, function(id)
+              if not is_blocked(id) and not seen[id] then
+                seen[id] = true
+                cands[#cands + 1] = id
+                taken = taken + 1
+                if taken >= per_entry_cap then return false end
               end
-              if #cands >= cap then break end
-            end
+              return true
+            end)
           end
-          off = off + step
+          table.sort(cands)
+          while #cands > keep_k do cands[#cands] = nil end
+          pre_filtered = true
+        else
+          local step = 16
+          local off, exhausted = 0, 0
+          while exhausted < #entries and #cands < cap do
+            exhausted = 0
+            for i = 1, #entries do
+              local e = entries[i]
+              if off >= e.head_cnt then
+                exhausted = exhausted + 1
+              else
+                local h = store:head_ids_slice(e, off, step)
+                for j = 1, #h do
+                  local id = h[j]
+                  if not seen[id] then
+                    seen[id] = true
+                    cands[#cands + 1] = id
+                    if #cands >= cap then break end
+                  end
+                end
+                if #cands >= cap then break end
+              end
+            end
+            off = off + step
+          end
+          pre_filtered = false
         end
+      else
+        cands = {}
+        pre_filtered = false
       end
-      pre_filtered = false
     else
       local dkey = disabled_cache_key(disabled_blocks)
       local allowed_words = dkey ~= "" and store:allowed_words(disabled_blocks, dkey) or nil
       cands, pre_filtered = intersect_postings(store, order, counts, codec,
                                                allow_prefix, keep_k,
-                                               allowed_words, exclude_entries)
+                                               allowed_words, exclude_entries,
+                                               pinyin_terms or store.has_py_post)
     end
 
     if not pre_filtered then

@@ -34,7 +34,7 @@ const rime::hash_map<std::string, std::string>& CanonMap() {
       {"肉", "肉"}, {"⺝", "肉"}, {"艹", "⺾"}, {"艸", "⺾"}, {"⺾", "⺾"},
       {"⻀", "⺾"}, {"草", "⺾"}, {"礻", "⺬"}, {"示", "⺬"}, {"⺬", "⺬"},
       {"衤", "⺭"}, {"衣", "⺭"}, {"⺭", "⺭"}, {"𧘇", "⺭"}, {"釒", "⻐"},
-      {"金", "⻐"}, {"钅", "⻐"}, {"⻐", "⻐"}, {"⻑", "⻐"}, {"飠", "⻠"},
+      {"金", "⻐"}, {"钅", "⻐"}, {"⻐", "⻐"}, {"飠", "⻠"},
       {"食", "⻠"}, {"饣", "⻠"}, {"⻠", "⻠"}, {"⻡", "⻠"}, {"𩙿", "⻠"},
       {"糹", "⺰"}, {"糸", "⺰"}, {"纟", "⺰"}, {"⺰", "⺰"}, {"⺱", "⺰"}, {"丝", "⺰"},
       {"犭", "⺲"}, {"犬", "⺲"}, {"⺲", "⺲"}, {"辶", "⻌"}, {"辵", "⻌"},
@@ -52,7 +52,7 @@ const rime::hash_map<std::string, std::string>& CanonMap() {
       {"門", "门"}, {"门", "门"}, {"見", "见"}, {"见", "见"}, {"貝", "贝"},
       {"贝", "贝"}, {"頁", "页"}, {"页", "页"}, {"風", "风"}, {"风", "风"},
       {"飛", "飞"}, {"飞", "飞"}, {"黽", "黾"}, {"黾", "黾"}, {"齊", "齐"},
-      {"齐", "齐"}, {"齒", "齿"}, {"齿", "齿"}, {"長", "长"}, {"长", "长"},
+      {"齊", "齐"}, {"齐", "齐"}, {"齒", "齿"}, {"齿", "齿"}, {"長", "长"}, {"⻑", "长"}, {"长", "长"},
       {"亦", "亦"}, {"𰁜", "亦"},
       {"撇", "㇒"}, {"丿", "㇒"}, {"㇒", "㇒"}, {"横", "㇐"}, {"一", "㇐"},
       {"㇐", "㇐"}, {"竖", "㇑"}, {"丨", "㇑"}, {"㇑", "㇑"}, {"点", "㇔"},
@@ -162,10 +162,16 @@ IdsStore& IdsStore::Instance() {
 IdsStore::~IdsStore() = default;
 
 bool IdsStore::Parse() {
-  if (size_ < 32 || std::memcmp(base_, "IDS4", 4) != 0)
+  if (size_ < 32)
     return false;
-  if (Rd16(base_ + 4) != 4)
-    return false;  // 仅支持 IDS4 v4（含必需 PY_CHAR section）。
+  uint16_t ver = Rd16(base_ + 4);
+  if (std::memcmp(base_, "IDS5", 4) == 0 && ver == 5) {
+    version_ = 5;
+  } else if (std::memcmp(base_, "IDS4", 4) == 0 && ver == 4) {
+    version_ = 4;
+  } else {
+    return false;
+  }
   flags_ = Rd16(base_ + 6);
   max_cp_ = Rd32(base_ + 8);
   num_chars_ = Rd32(base_ + 12);
@@ -193,6 +199,10 @@ bool IdsStore::Parse() {
   uint64_t alt_off_len = 0;
   const uint8_t* alt_data_sec = nullptr;
   uint64_t alt_data_len = 0;
+  const uint8_t* py_post_rec_sec = nullptr;
+  uint64_t py_post_rec_len = 0;
+  const uint8_t* py_post_data_sec = nullptr;
+  uint64_t py_post_data_len = 0;
   uint64_t var_off_len = 0;
 
   for (uint32_t i = 0; i < nsec; ++i) {
@@ -277,6 +287,14 @@ bool IdsStore::Parse() {
         alt_data_sec = p;
         alt_data_len = len;
         break;
+      case kSecPyPostRec:
+        py_post_rec_sec = p;
+        py_post_rec_len = len;
+        break;
+      case kSecPyPostData:
+        py_post_data_sec = p;
+        py_post_data_len = len;
+        break;
       default:
         break;
     }
@@ -352,6 +370,7 @@ bool IdsStore::Parse() {
   }
 
   // PY
+  std::vector<std::string> py_names;
   {
     const uint8_t* p = py_sec;
     const uint8_t* end = py_sec + py_len;
@@ -359,6 +378,7 @@ bool IdsStore::Parse() {
       return false;
     uint16_t np = Rd16(p);
     p += 2;
+    py_names.reserve(np);
     for (uint16_t k = 0; k < np; ++k) {
       if (p + 2 > end)
         return false;
@@ -379,7 +399,40 @@ bool IdsStore::Parse() {
         p += 2;
       }
       valid_pinyins_.insert(py);
-      py_map_[py] = std::move(ids);
+      py_names.push_back(py);
+      py_map_[std::move(py)] = std::move(ids);
+    }
+  }
+
+  // PY_POST（IDS5 可选快速部件拼音倒排索引）
+  if (py_post_rec_sec && py_post_data_sec && py_post_rec_len >= 4) {
+    uint16_t npy = Rd16(py_post_rec_sec);
+    uint64_t lookup_bytes = static_cast<uint64_t>(npy + 1) * 4;
+    if (npy == py_names.size() && py_post_rec_len >= 4 + lookup_bytes) {
+      const uint32_t* py_lookup =
+          reinterpret_cast<const uint32_t*>(py_post_rec_sec + 4);
+      const uint32_t total_entries = py_lookup[npy];
+      const uint8_t* rec_base = py_post_rec_sec + 4 + lookup_bytes;
+      if (4 + lookup_bytes + static_cast<uint64_t>(total_entries) * 12 <=
+          py_post_rec_len) {
+        py_post_data_ = py_post_data_sec;
+        py_post_entries_.reserve(total_entries);
+        for (uint32_t i = 0; i < total_entries; ++i) {
+          const uint8_t* q = rec_base + static_cast<size_t>(i) * 12;
+          KeyRec rec;
+          rec.mult = q[0];
+          rec.entry.kind = q[1];
+          rec.entry.head_off = 0;
+          rec.entry.head_cnt = 0;
+          rec.entry.full_off = Rd32(q + 4);
+          rec.entry.full_cnt = Rd32(q + 8);
+          py_post_entries_.push_back(rec);
+        }
+        py_post_ranges_.reserve(npy);
+        for (uint16_t p_i = 0; p_i < npy; ++p_i) {
+          py_post_ranges_[py_names[p_i]] = {py_lookup[p_i], py_lookup[p_i + 1]};
+        }
+      }
     }
   }
 
@@ -589,9 +642,25 @@ void IdsStore::LookupLeafStructureSplit(
                             alt_out);
 }
 
-bool IdsStore::SmallContains(const KeyEntry& e, uint32_t id) const {
-  const uint32_t* a = reinterpret_cast<const uint32_t*>(post_ + e.full_off);
+bool IdsStore::SmallContains(const uint8_t* base,
+                             const KeyEntry& e,
+                             uint32_t id) const {
+  const uint8_t* p = base ? base : post_;
+  const uint32_t* a = reinterpret_cast<const uint32_t*>(p + e.full_off);
   return std::binary_search(a, a + e.full_cnt, id);
+}
+
+const KeyEntry* IdsStore::FindPyPost(const std::string& py, int mult) const {
+  if (!py_post_data_)
+    return nullptr;
+  auto it = py_post_ranges_.find(py);
+  if (it == py_post_ranges_.end())
+    return nullptr;
+  for (uint32_t i = it->second.first; i < it->second.second; ++i) {
+    if (py_post_entries_[i].mult == mult)
+      return &py_post_entries_[i].entry;
+  }
+  return nullptr;
 }
 
 bool IdsStore::Load(const fs::path& data_path, const fs::path& custom_path) {
@@ -708,6 +777,7 @@ void IdsStore::ApplyCustomRules(const fs::path& path) {
       std::string del_py = ToLowerAscii(tokens[0].substr(1));
       py_map_.erase(del_py);
       valid_pinyins_.erase(del_py);
+      py_post_ranges_.erase(del_py);
     } else if (tokens.size() >= 2) {
       const std::string& comp = tokens[0];
       bool has_del = false;
@@ -724,6 +794,7 @@ void IdsStore::ApplyCustomRules(const fs::path& path) {
         for (size_t k = 1; k < tokens.size(); ++k) {
           if (!tokens[k].empty() && tokens[k][0] == '-') {
             std::string del_py = ToLowerAscii(tokens[k].substr(1));
+            py_post_ranges_.erase(del_py);
             auto it = py_map_.find(del_py);
             if (it != py_map_.end()) {
               remove_token_pair(&it->second, comp);
@@ -733,6 +804,7 @@ void IdsStore::ApplyCustomRules(const fs::path& path) {
           }
         }
       } else if (has_override) {
+        py_post_ranges_.clear();
         for (auto& kv : py_map_)
           remove_token_pair(&kv.second, comp);
         for (size_t k = 1; k < tokens.size(); ++k) {
@@ -749,6 +821,7 @@ void IdsStore::ApplyCustomRules(const fs::path& path) {
           std::string py = ToLowerAscii(tokens[k]);
           if (py.empty())
             continue;
+          py_post_ranges_.erase(py);
           add_token_pair(&py_map_[py], comp);
           valid_pinyins_.insert(py);
         }

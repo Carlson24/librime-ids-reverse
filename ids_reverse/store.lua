@@ -36,6 +36,8 @@ local function create_store_module(text)
   local SEC_LEAF_IDX = 21
   local SEC_ALT_OFF = 22
   local SEC_ALT_DATA = 23
+  local SEC_PY_POST_REC = 24
+  local SEC_PY_POST_DATA = 25
 
   local FLAG_ID_SORTED_BY_FREQ = 1
 
@@ -384,9 +386,9 @@ local function create_store_module(text)
     local file_size = fh:seek("end") or 0
     fh:seek("set", 0)
     local hdr = fh:read(32)
-    if not hdr or #hdr < 32 or hdr:sub(1, 4) ~= "IDS4" then
+    if not hdr or #hdr < 32 or (hdr:sub(1, 4) ~= "IDS5" and hdr:sub(1, 4) ~= "IDS4") then
       fh:close()
-      return nil, "invalid IDS4 file"
+      return nil, "invalid IDS data file"
     end
 
     local self = setmetatable({}, Store)
@@ -398,11 +400,11 @@ local function create_store_module(text)
     self.page_ring = {}
     self.page_ring_pos = 1
 
-    local _, version, flags, max_cp, num_chars, nkeys, nsec =
+    local magic, version, flags, max_cp, num_chars, nkeys, nsec =
         string.unpack("<c4HHIIII", hdr, 1)
-    if version ~= 4 then
+    if not ((magic == "IDS5" and version == 5) or (magic == "IDS4" and version == 4)) then
       self:close()
-      return nil, "old IDS4 data (version " .. tostring(version) ..
+      return nil, "old IDS data (" .. tostring(magic) .. " v" .. tostring(version) ..
                   "), please regenerate ids_data.bin"
     end
     self.version = version
@@ -503,9 +505,11 @@ local function create_store_module(text)
     self.term_words_cache = tg_new(128)
     self.allowed_words_cache = {}
     self.token_atomics_cache = {}
+    self.pinyin_group_cache = {}
 
     self:parse_tokens()
     self:parse_py()
+    self:parse_py_post()
     if not self:parse_py_char() then
       self:close()
       return nil, "bad PY_CHAR section"
@@ -923,6 +927,7 @@ local function create_store_module(text)
     local np = rd16(buf, p)
     p = p + 2
     self.py_map = {}
+    self.py_names = {}
     self.valid_pinyins = {}
     for _ = 1, np do
       if p + 2 > endp then return false end
@@ -939,9 +944,50 @@ local function create_store_module(text)
         p = p + 2
       end
       self.py_map[py] = ids
+      self.py_names[#self.py_names + 1] = py
       self.valid_pinyins[py] = true
     end
     return true
+  end
+
+  function Store:parse_py_post()
+    local rsec = self.sections[SEC_PY_POST_REC]
+    local dsec = self.sections[SEC_PY_POST_DATA]
+    if not rsec or not dsec or rsec.len < 4 then
+      self.has_py_post = false
+      return
+    end
+    local buf = self:read_slice(rsec.off, rsec.len)
+    local npy = rd16(buf, 0)
+    local lookup_bytes = (npy + 1) * 4
+    if npy ~= #self.py_names or rsec.len < 4 + lookup_bytes then
+      self.has_py_post = false
+      return
+    end
+    self.py_post_data_off = dsec.off
+    local entries_off = 4 + lookup_bytes
+    local total_entries = rd32_buf(buf, 4 + npy * 4)
+    if entries_off + total_entries * 12 > #buf then
+      self.has_py_post = false
+      return
+    end
+    self.py_post_entries = {}
+    for i = 0, total_entries - 1 do
+      local m, kind, _, full_off, full_cnt =
+          string.unpack("<I1I1I2I4I4", buf, 1 + entries_off + i * 12)
+      self.py_post_entries[i] = {
+        mult = m, kind = kind, head_off = 0, head_cnt = 0,
+        full_off = full_off, full_cnt = full_cnt,
+        base_off = self.py_post_data_off,
+      }
+    end
+    self.py_post_ranges = {}
+    for i = 0, npy - 1 do
+      local b = rd32_buf(buf, 4 + i * 4)
+      local e = rd32_buf(buf, 4 + (i + 1) * 4)
+      self.py_post_ranges[self.py_names[i + 1]] = { b, e }
+    end
+    self.has_py_post = true
   end
 
   function Store:parse_py_char()
@@ -1058,10 +1104,27 @@ local function create_store_module(text)
             self:unpack_at("<I1I1I2I4I4I4I4", self.key_rec_off + i * 20, 20)
         rec = { mult = m, kind = kind, head_off = head_off,
                 head_cnt = head_cnt, full_off = full_off,
-                full_cnt = full_cnt }
+                full_cnt = full_cnt, base_off = self.post_off }
         self.key_recs[i] = rec
       end
       if rec.mult == mult then return rec end
+    end
+    return nil
+  end
+
+  function Store:has_post(token)
+    if self:find_key_by_token(token, 1) ~= nil then return true end
+    local ct = self:canon_token(token)
+    return ct ~= token and self:find_key_by_token(ct, 1) ~= nil
+  end
+
+  function Store:find_py_post(py, mult)
+    if not self.has_py_post or not self.py_post_ranges then return nil end
+    local rng = self.py_post_ranges[py]
+    if not rng then return nil end
+    for i = rng[1], rng[2] - 1 do
+      local rec = self.py_post_entries[i]
+      if rec and rec.mult == mult then return rec end
     end
     return nil
   end
@@ -1111,7 +1174,8 @@ local function create_store_module(text)
     if w then return w end
     w = {}
     local words_count = (self.num_chars + 63) >> 6
-    local slice = self:read_slice(self.post_off + entry.full_off, words_count * 8)
+    local slice = self:read_slice((entry.base_off or self.post_off) + entry.full_off,
+                                  words_count * 8)
     local pos = 0
     local remaining = words_count
     local idx = 0
@@ -1132,9 +1196,10 @@ local function create_store_module(text)
   end
 
   function Store:full_contains(entry, id)
+    local base_off = entry.base_off or self.post_off
     if entry.kind == 0 then
       local lo, hi = 0, entry.full_cnt - 1
-      local base = self.post_off + entry.full_off
+      local base = base_off + entry.full_off
       while lo <= hi do
         local mid = (lo + hi) // 2
         local v = self:rd32(base + mid * 4)
@@ -1148,14 +1213,14 @@ local function create_store_module(text)
       local word = w[(id >> 6) + 1]
       return word ~= nil and ((word >> (id & 63)) & 1) ~= 0
     end
-    local base = self.post_off + entry.full_off
+    local base = base_off + entry.full_off
     local word = self:rd64(base + (id >> 6) * 8)
     return ((word >> (id & 63)) & 1) ~= 0
   end
 
   function Store:for_each_full(entry, f)
     if entry.kind == 0 then
-      local base = self.post_off + entry.full_off
+      local base = (entry.base_off or self.post_off) + entry.full_off
       local slice = self:read_slice(base, entry.full_cnt * 4)
       local remaining = entry.full_cnt
       local pos = 0
@@ -1221,7 +1286,8 @@ local function create_store_module(text)
     for i = 1, #entries do
       local e = entries[i]
       if e.kind == 0 and e.full_cnt > 0 then
-        local slice = self:read_slice(self.post_off + e.full_off, e.full_cnt * 4)
+        local slice = self:read_slice((e.base_off or self.post_off) + e.full_off,
+                                      e.full_cnt * 4)
         local remaining = e.full_cnt
         local pos = 0
         while remaining > 0 do
@@ -1364,6 +1430,7 @@ local function create_store_module(text)
           local del_py = to_lower_ascii(tokens[1]:sub(2))
           self.py_map[del_py] = nil
           self.valid_pinyins[del_py] = nil
+          if self.py_post_ranges then self.py_post_ranges[del_py] = nil end
         elseif #tokens >= 2 then
           local comp = tokens[1]
           local has_del, has_override = false, false
@@ -1377,6 +1444,7 @@ local function create_store_module(text)
               local tok = tokens[k]
               if tok:sub(1, 1) == "-" then
                 local del_py = to_lower_ascii(tok:sub(2))
+                if self.py_post_ranges then self.py_post_ranges[del_py] = nil end
                 local list = self.py_map[del_py]
                 if list then
                   remove_token_pair(list, comp)
@@ -1385,6 +1453,7 @@ local function create_store_module(text)
               end
             end
           elseif has_override then
+            self.py_post_ranges = {}
             local keys = {}
             for py in pairs(self.py_map) do keys[#keys + 1] = py end
             for _, py in ipairs(keys) do
@@ -1404,6 +1473,7 @@ local function create_store_module(text)
             for k = 2, #tokens do
               local py = to_lower_ascii(tokens[k])
               if py ~= "" then
+                if self.py_post_ranges then self.py_post_ranges[py] = nil end
                 self.py_map[py] = self.py_map[py] or {}
                 add_token_pair(self.py_map[py], comp)
                 self.valid_pinyins[py] = true

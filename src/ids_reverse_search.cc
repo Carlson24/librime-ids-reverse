@@ -7,6 +7,7 @@
 #include <cctype>
 #include <limits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -291,23 +292,47 @@ int LiteralHits(IdsStore& store,
 // postings 读取 / 求交
 // ---------------------------------------------------------------------------
 
-std::vector<const KeyEntry*> KeysForTerm(IdsStore& store,
-                                         const std::string& term,
-                                         int count,
-                                         const InputCodec& codec,
-                                         bool allow_prefix) {
-  std::vector<const KeyEntry*> keys;
+struct PostingRef {
+  const KeyEntry* entry = nullptr;
+  const uint8_t* base = nullptr;
+};
+
+std::vector<PostingRef> KeysForTerm(IdsStore& store,
+                                    const std::string& term,
+                                    int count,
+                                    const InputCodec& codec,
+                                    bool allow_prefix,
+                                    bool use_py_post = false) {
+  std::vector<PostingRef> keys;
+  const uint8_t* post_base = store.post_base();
   auto add_token = [&](uint16_t t) {
     const KeyEntry* e = store.FindKeyByToken(t, count);
     if (!e && count > 1)
       e = store.FindKeyByToken(t, 1);
     if (e)
-      keys.push_back(e);
+      keys.push_back({e, post_base});
+  };
+  auto add_py_post = [&](const std::string& py) -> bool {
+    if (!use_py_post || !store.has_py_post())
+      return false;
+    int m = std::min(count, 4);
+    const KeyEntry* e = store.FindPyPost(py, m);
+    if (e) {
+      keys.push_back({e, store.py_post_base()});
+      return true;
+    }
+    if (count > 1 && store.FindPyPost(py, 1) != nullptr)
+      return true;
+    return false;
   };
   uint16_t t;
   if (store.FindToken(term, &t)) {
     add_token(t);
     if (!keys.empty())
+      return keys;
+  }
+  if (use_py_post && store.has_py_post() && IsAsciiAlphaOnly(term)) {
+    if (add_py_post(AsciiLower(term)))
       return keys;
   }
   auto pit = store.py_map().find(term);
@@ -322,9 +347,11 @@ std::vector<const KeyEntry*> KeysForTerm(IdsStore& store,
     add_token(rt);
   if (!keys.empty() || !allow_prefix || !IsAsciiAlphaOnly(term))
     return keys;
-  // I 模式前缀码：term 是编码前缀时，展开为所有读音以它开头的部件 token。
+  // I 模式前缀码：term 是编码前缀时，优先用 PY_POST 折叠前缀音节。
   hash_set<uint16_t> expanded;
   for (const auto& pinyin : codec.DecodePrefix(AsciiLower(term))) {
+    if (add_py_post(pinyin))
+      continue;
     auto mit = store.py_map().find(pinyin);
     if (mit == store.py_map().end())
       continue;
@@ -347,14 +374,15 @@ std::vector<uint32_t> IntersectPostings(
     size_t keep_k = 0,
     const std::vector<uint64_t>* allowed_words = nullptr,
     const std::vector<uint64_t>* ex_words = nullptr,
-    bool* out_pre_filtered = nullptr) {
+    bool* out_pre_filtered = nullptr,
+    bool use_py_post = false) {
   if (out_pre_filtered)
     *out_pre_filtered = false;
   if (terms.empty())
     return {};
 
   struct TermKeys {
-    std::vector<const KeyEntry*> entries;
+    std::vector<PostingRef> entries;
     uint64_t total = 0;
   };
 
@@ -367,14 +395,15 @@ std::vector<uint32_t> IntersectPostings(
   for (size_t i = 0; i < terms.size(); ++i) {
     TermKeys tk;
     hash_set<const KeyEntry*> seen_keys;
-    for (const KeyEntry* e :
-         KeysForTerm(store, terms[i], counts[i], codec, allow_prefix)) {
-      if (!seen_keys.insert(e).second)
+    for (const PostingRef& pr :
+         KeysForTerm(store, terms[i], counts[i], codec, allow_prefix,
+                     use_py_post)) {
+      if (!seen_keys.insert(pr.entry).second)
         continue;
-      if (!e || e->full_cnt == 0)
+      if (!pr.entry || pr.entry->full_cnt == 0)
         continue;
-      tk.entries.push_back(e);
-      tk.total += e->full_cnt;
+      tk.entries.push_back(pr);
+      tk.total += pr.entry->full_cnt;
     }
     if (tk.entries.empty())
       return {};
@@ -398,17 +427,18 @@ std::vector<uint32_t> IntersectPostings(
     std::vector<std::vector<uint64_t>> folded(n_terms);
     for (size_t i = 0; i < n_terms; ++i) {
       const auto& tk = term_keys[i];
-      if (tk.entries.size() == 1 && tk.entries[0]->kind == 1) {
-        direct[i] = store.FullWords(*tk.entries[0]);
+      if (tk.entries.size() == 1 && tk.entries[0].entry->kind == 1) {
+        direct[i] = store.FullWords(*tk.entries[0].entry, tk.entries[0].base);
       } else {
         folded[i].assign(words, 0);
-        for (const KeyEntry* e : tk.entries) {
+        for (const PostingRef& pr : tk.entries) {
+          const KeyEntry* e = pr.entry;
           if (e->kind == 1) {
-            const uint64_t* src = store.FullWords(*e);
+            const uint64_t* src = store.FullWords(*e, pr.base);
             for (uint32_t w = 0; w < words; ++w)
               folded[i][w] |= src[w];
           } else {
-            const uint32_t* a = store.FullIds(*e);
+            const uint32_t* a = store.FullIds(*e, pr.base);
             for (uint32_t k = 0; k < e->full_cnt; ++k) {
               uint32_t id = a[k];
               if (id < nchars)
@@ -468,11 +498,11 @@ std::vector<uint32_t> IntersectPostings(
   for (size_t i = 0; i < term_keys.size(); ++i)
     cursor[i].assign(term_keys[i].entries.size(), 0);
 
-  for (const KeyEntry* se : term_keys[seed_index].entries) {
+  for (const PostingRef& se : term_keys[seed_index].entries) {
     for (size_t i = 0; i < term_keys.size(); ++i)
       std::fill(cursor[i].begin(), cursor[i].end(), 0);
 
-    store.ForEachFull(*se, [&](uint32_t id) {
+    store.ForEachFull(*se.entry, [&](uint32_t id) {
       if (need_dedup && !seed_seen.insert(id).second)
         return true;
 
@@ -482,17 +512,17 @@ std::vector<uint32_t> IntersectPostings(
         bool matched = false;
         const auto& entries = term_keys[i].entries;
         for (size_t j = 0; j < entries.size(); ++j) {
-          const KeyEntry* other = entries[j];
-          if (other->kind == 0) {
-            const uint32_t* a = store.FullIds(*other);
+          const PostingRef& other = entries[j];
+          if (other.entry->kind == 0) {
+            const uint32_t* a = store.FullIds(*other.entry, other.base);
             uint32_t& p = cursor[i][j];
-            while (p < other->full_cnt && a[p] < id)
+            while (p < other.entry->full_cnt && a[p] < id)
               ++p;
-            if (p < other->full_cnt && a[p] == id) {
+            if (p < other.entry->full_cnt && a[p] == id) {
               matched = true;
               break;
             }
-          } else if (store.FullContains(*other, id)) {
+          } else if (store.FullContains(*other.entry, id, other.base)) {
             matched = true;
             break;
           }
@@ -503,7 +533,7 @@ std::vector<uint32_t> IntersectPostings(
 
       result.push_back(id);
       return true;
-    });
+    }, se.base);
   }
 
   return result;
@@ -1136,8 +1166,8 @@ std::vector<uint32_t> PureSubtractionResults(
 }
 
 struct ExcludeEntries {
-  std::vector<const KeyEntry*> postings;  // 部件分解中包含排除项的字
-  std::vector<uint32_t> self_ids;         // 排除项本身对应的字
+  std::vector<PostingRef> postings;  // 部件分解中包含排除项的字
+  std::vector<uint32_t> self_ids;    // 排除项本身对应的字
 
   bool empty() const { return postings.empty() && self_ids.empty(); }
 };
@@ -1162,10 +1192,10 @@ ExcludeEntries BuildExcludeEntries(IdsStore& store,
   };
 
   for (const auto& term : excludes) {
-    for (const KeyEntry* e : KeysForTerm(store, term, 1, codec, false)) {
-      if (!seen_keys.insert(e).second)
+    for (const PostingRef& pr : KeysForTerm(store, term, 1, codec, false, true)) {
+      if (!seen_keys.insert(pr.entry).second)
         continue;
-      out.postings.push_back(e);
+      out.postings.push_back(pr);
     }
 
     // 排除项本身也要被排除；倒排只覆盖“包含该部件的字”。
@@ -1195,8 +1225,8 @@ bool ContainsExcluded(IdsStore& store,
                       uint32_t id) {
   if (std::binary_search(entries.self_ids.begin(), entries.self_ids.end(), id))
     return true;
-  for (const KeyEntry* e : entries.postings) {
-    if (store.FullContains(*e, id))
+  for (const PostingRef& pr : entries.postings) {
+    if (store.FullContains(*pr.entry, id, pr.base))
       return true;
   }
   return false;
@@ -1239,8 +1269,13 @@ std::vector<uint16_t> ExpandTermTokens(IdsStore& store,
     auto it = store.py_map().find(AsciiLower(term));
     if (it == store.py_map().end())
       return out;
-    for (uint16_t t : it->second)
+    for (uint16_t t : it->second) {
+      if (!store.HasPost(t))
+        continue;
       push(t);
+      if (out.size() >= limit)
+        break;
+    }
     return out;
   }
 
@@ -1424,7 +1459,7 @@ struct PinyinAltGroup {
   uint32_t num_sigs = 0;
 };
 
-using PinyinTermAlts = std::vector<PinyinAltGroup>;
+using PinyinTermAlts = std::vector<std::shared_ptr<const PinyinAltGroup>>;
 
 std::vector<uint16_t> ExpandPinyinRankTokens(IdsStore& store,
                                              const std::string& term,
@@ -1434,7 +1469,8 @@ std::vector<uint16_t> ExpandPinyinRankTokens(IdsStore& store,
   std::vector<uint16_t> out;
   hash_set<uint16_t> seen;
   auto push = [&](uint16_t t, size_t cap) {
-    t = store.CanonToken(t);
+    if (!store.HasPost(t))
+      return;
     if (out.size() < cap && seen.insert(t).second)
       out.push_back(t);
   };
@@ -1472,6 +1508,89 @@ std::vector<uint16_t> ExpandPinyinRankTokens(IdsStore& store,
   return out;
 }
 
+std::shared_ptr<const PinyinAltGroup> GetOrBuildPinyinGroup(
+    IdsStore& store,
+    const InputCodec& codec,
+    const std::string& term) {
+  static struct {
+    const IdsStore* store_ptr = nullptr;
+    std::map<std::pair<uint32_t, std::string>,
+             std::shared_ptr<const PinyinAltGroup>>
+        map;
+    std::mutex mu;
+  } kGroupCache;
+
+  const auto cache_key = std::make_pair(codec.id(), term);
+  {
+    std::lock_guard<std::mutex> lock(kGroupCache.mu);
+    if (kGroupCache.store_ptr != &store) {
+      kGroupCache.map.clear();
+      kGroupCache.store_ptr = &store;
+    }
+    auto it = kGroupCache.map.find(cache_key);
+    if (it != kGroupCache.map.end())
+      return it->second;
+  }
+
+  std::vector<uint16_t> tokens = ExpandPinyinRankTokens(
+      store, term, codec, kMaxRankExactTokens, kMaxRankPrefixTokens);
+  if (tokens.empty())
+    return nullptr;
+
+  auto group = std::make_shared<PinyinAltGroup>();
+  group->alts.reserve(tokens.size());
+  std::map<std::vector<uint16_t>, uint32_t> sig_ids;
+  for (uint16_t t : tokens) {
+    uint16_t canon_tok = store.CanonToken(t);
+    bool seen_canon = group->by_tok.count(canon_tok) != 0;
+    PinyinAlt alt;
+    alt.token = canon_tok;
+    uint32_t cp = store.TokenCp(t);
+    uint32_t id = cp ? store.IdOfCp(cp) : kInvalidId;
+    if (id != kInvalidId) {
+      const uint16_t* atoms = nullptr;
+      uint16_t n = 0;
+      store.Atomics(id, &atoms, &n);
+      for (uint16_t i = 0; i < n; ++i)
+        alt.atoms.push_back(store.CanonToken(atoms[i]));
+    }
+    if (alt.atoms.empty())
+      alt.atoms.push_back(alt.token);
+    auto s_it = sig_ids.find(alt.atoms);
+    if (seen_canon && s_it != sig_ids.end())
+      continue;
+    for (uint16_t a : alt.atoms)
+      AddTokenCount(&alt.uniq_counts, a);
+    alt.a1 = alt.uniq_counts[0].token;
+    alt.c1 = alt.uniq_counts[0].count;
+    if (s_it == sig_ids.end()) {
+      alt.sig_id = group->num_sigs++;
+      sig_ids.emplace(alt.atoms, alt.sig_id);
+    } else {
+      alt.sig_id = s_it->second;
+    }
+    size_t idx = group->alts.size();
+    if (!seen_canon)
+      group->by_tok[canon_tok] = idx;
+    group->by_a1[alt.a1].push_back(idx);
+    for (const auto& kv : alt.uniq_counts)
+      group->by_any[kv.token].push_back(idx);
+    group->alts.push_back(std::move(alt));
+  }
+  if (group->alts.empty())
+    return nullptr;
+
+  {
+    std::lock_guard<std::mutex> lock(kGroupCache.mu);
+    if (kGroupCache.store_ptr == &store) {
+      if (kGroupCache.map.size() >= 2048)
+        kGroupCache.map.clear();
+      kGroupCache.map.emplace(cache_key, group);
+    }
+  }
+  return group;
+}
+
 bool BuildPinyinAlternatives(IdsStore& store,
                              const InputCodec& codec,
                              const std::vector<std::string>& normalized,
@@ -1487,49 +1606,8 @@ bool BuildPinyinAlternatives(IdsStore& store,
       term_to_group->push_back(sit->second);
       continue;
     }
-    std::vector<uint16_t> tokens = ExpandPinyinRankTokens(
-        store, term, codec, kMaxRankExactTokens, kMaxRankPrefixTokens);
-    if (tokens.empty())
-      return false;
-    PinyinAltGroup group;
-    group.alts.reserve(tokens.size());
-    std::map<std::vector<uint16_t>, uint32_t> sig_ids;
-    for (uint16_t t : tokens) {
-      uint16_t canon_tok = store.CanonToken(t);
-      if (group.by_tok.count(canon_tok))
-        continue;
-      PinyinAlt alt;
-      alt.token = canon_tok;
-      uint32_t cp = store.TokenCp(alt.token);
-      uint32_t id = cp ? store.IdOfCp(cp) : kInvalidId;
-      if (id != kInvalidId) {
-        const uint16_t* atoms = nullptr;
-        uint16_t n = 0;
-        store.Atomics(id, &atoms, &n);
-        for (uint16_t i = 0; i < n; ++i)
-          alt.atoms.push_back(store.CanonToken(atoms[i]));
-      }
-      if (alt.atoms.empty())
-        alt.atoms.push_back(alt.token);
-      for (uint16_t a : alt.atoms)
-        AddTokenCount(&alt.uniq_counts, a);
-      alt.a1 = alt.uniq_counts[0].token;
-      alt.c1 = alt.uniq_counts[0].count;
-      auto s_it = sig_ids.find(alt.atoms);
-      if (s_it == sig_ids.end()) {
-        alt.sig_id = group.num_sigs++;
-        sig_ids.emplace(alt.atoms, alt.sig_id);
-      } else {
-        alt.sig_id = s_it->second;
-      }
-      size_t idx = group.alts.size();
-      group.by_tok[alt.token] = idx;
-      group.by_a1[alt.a1].push_back(idx);
-      for (const auto& kv : alt.uniq_counts)
-        group.by_any[kv.token].push_back(idx);
-      group.alts.push_back(std::move(alt));
-    }
-    if (group.alts.empty())
+    auto group = GetOrBuildPinyinGroup(store, codec, term);
+    if (!group)
       return false;
     size_t gidx = unique_groups->size();
     seen_terms[term] = gidx;
@@ -1743,7 +1821,7 @@ int64_t ScorePinyinCandidate(IdsStore& store,
   bool single_choice = true;
 
   for (size_t gidx = 0; gidx < n_groups; ++gidx) {
-    const PinyinAltGroup& group = unique_groups[gidx];
+    const PinyinAltGroup& group = *unique_groups[gidx];
     auto& opts = sc->cand_opts[gidx];
     opts.clear();
     if (top) {
@@ -1911,7 +1989,7 @@ std::vector<uint32_t> RankHybridPinyin(
   PinyinScoreScratch scratch(store.NTokens(), term_to_group.size());
   const bool allow_miss_prune = normalized.size() >= 2;
   const size_t zero_miss_cap =
-      (max_results > 0 && max_results < 60) ? max_results : 60;
+      max_results > 0 ? std::max<size_t>(max_results, 60) : 150;
   size_t zero_miss_count = 0;
 
   return RankWithScorer(
@@ -2036,34 +2114,79 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
   bool pre_filtered = false;
   std::vector<uint32_t> cands;
   if (order.size() == 1) {
-    // 单 term 只需字频头部；完整倒排可能有十万级 id，且首个 500 候选本应按
-    // 字频选取，直接用 HEAD 既更快也更符合排序目标。
-    std::vector<const KeyEntry*> entries =
-        KeysForTerm(store, order[0], counts[0], codec, allow_prefix);
+    std::vector<PostingRef> entries =
+        KeysForTerm(store, order[0], counts[0], codec, allow_prefix,
+                    pinyin_terms || store.has_py_post());
+    const bool use_freq_full = store.id_sorted_by_freq();
+    auto is_blocked = [&](uint32_t id) {
+      if (disabled_blocks &&
+          disabled_blocks->count(static_cast<int>(store.Hot(id).block))) {
+        return true;
+      }
+      if (!exclude_entries.empty() &&
+          ContainsExcluded(store, exclude_entries, id)) {
+        return true;
+      }
+      return false;
+    };
     if (entries.size() == 1) {
-      const KeyEntry* e = entries[0];
-      const uint32_t* head = store.HeadIds(*e);
-      cands.assign(head, head + e->head_cnt);
-    } else {
-      hash_set<uint32_t> seen;
-      uint32_t max_h = 0;
-      for (const KeyEntry* e : entries)
-        max_h = std::max(max_h, e->head_cnt);
-      const uint32_t step = 16;
-      const size_t cap = std::max<size_t>(max_results * 16, 1200);
-      for (uint32_t off = 0; off < max_h && cands.size() < cap; off += step) {
-        for (const KeyEntry* e : entries) {
-          const uint32_t* head = store.HeadIds(*e);
-          uint32_t hi = std::min(e->head_cnt, off + step);
-          for (uint32_t i = off; i < hi; ++i) {
-            if (seen.insert(head[i]).second) {
-              cands.push_back(head[i]);
-              if (cands.size() >= cap)
-                break;
-            }
+      const PostingRef& pr = entries[0];
+      if (use_freq_full || pr.entry->head_cnt == 0) {
+        cands.reserve(keep_k);
+        store.ForEachFull(*pr.entry, [&](uint32_t id) {
+          if (!is_blocked(id)) {
+            cands.push_back(id);
+            if (cands.size() >= keep_k)
+              return false;
           }
-          if (cands.size() >= cap)
-            break;
+          return true;
+        }, pr.base);
+        pre_filtered = use_freq_full;
+      } else {
+        const uint32_t* head = store.HeadIds(*pr.entry);
+        cands.assign(head, head + pr.entry->head_cnt);
+      }
+    } else if (!entries.empty()) {
+      hash_set<uint32_t> seen;
+      const size_t cap = std::max<size_t>(max_results * 16, 1200);
+      if (use_freq_full) {
+        const size_t per_entry_cap = std::max<size_t>(cap / entries.size(), 64);
+        for (const PostingRef& pr : entries) {
+          size_t taken = 0;
+          store.ForEachFull(*pr.entry, [&](uint32_t id) {
+            if (!is_blocked(id) && seen.insert(id).second) {
+              cands.push_back(id);
+              if (++taken >= per_entry_cap)
+                return false;
+            }
+            return true;
+          }, pr.base);
+        }
+        std::sort(cands.begin(), cands.end());
+        if (cands.size() > keep_k)
+          cands.resize(keep_k);
+        pre_filtered = true;
+      } else {
+        uint32_t max_h = 0;
+        for (const PostingRef& pr : entries)
+          max_h = std::max(max_h, pr.entry->head_cnt);
+        const uint32_t step = 16;
+        for (uint32_t off = 0; off < max_h && cands.size() < cap; off += step) {
+          for (const PostingRef& pr : entries) {
+            if (pr.entry->head_cnt == 0)
+              continue;
+            const uint32_t* head = store.HeadIds(*pr.entry);
+            uint32_t hi = std::min(pr.entry->head_cnt, off + step);
+            for (uint32_t i = off; i < hi; ++i) {
+              if (seen.insert(head[i]).second) {
+                cands.push_back(head[i]);
+                if (cands.size() >= cap)
+                  break;
+              }
+            }
+            if (cands.size() >= cap)
+              break;
+          }
         }
       }
     }
@@ -2079,13 +2202,14 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
       const uint32_t words = store.word_count();
       const uint32_t nchars = store.num_chars();
       ex_words.assign(words, 0);
-      for (const KeyEntry* e : exclude_entries.postings) {
+      for (const PostingRef& pr : exclude_entries.postings) {
+        const KeyEntry* e = pr.entry;
         if (e->kind == 1) {
-          const uint64_t* src = store.FullWords(*e);
+          const uint64_t* src = store.FullWords(*e, pr.base);
           for (uint32_t w = 0; w < words; ++w)
             ex_words[w] |= src[w];
         } else {
-          const uint32_t* a = store.FullIds(*e);
+          const uint32_t* a = store.FullIds(*e, pr.base);
           for (uint32_t k = 0; k < e->full_cnt; ++k) {
             uint32_t id = a[k];
             if (id < nchars)
@@ -2100,7 +2224,8 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
       ex_ptr = &ex_words;
     }
     cands = IntersectPostings(store, order, counts, codec, allow_prefix, keep_k,
-                              allowed_words.get(), ex_ptr, &pre_filtered);
+                              allowed_words.get(), ex_ptr, &pre_filtered,
+                              pinyin_terms || store.has_py_post());
   }
   if (!pre_filtered) {
     if (disabled_blocks) {
