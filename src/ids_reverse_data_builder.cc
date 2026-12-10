@@ -2063,7 +2063,8 @@ bool Builder::WriteBinary() {
   }
   std::vector<std::vector<std::vector<uint32_t>>> trees_of_cid(n);
   for (uint32_t cid = 0; cid < n; ++cid) {
-    uint32_t cp = chars_[cid];
+    std::string ch = CpToUtf8(chars_[cid]);
+    std::set<std::vector<uint32_t>> seen_t;
     auto add_tree = [&](const std::vector<std::string>& lv) {
       std::vector<uint32_t> sub;
       sub.reserve(lv.size());
@@ -2074,14 +2075,18 @@ bool Builder::WriteBinary() {
         if (it != id_of_cp_.end())
           sub.push_back(it->second);
       }
-      if (sub.size() > 1 || (sub.size() == 1 && sub[0] != cid))
+      if ((sub.size() > 1 || (sub.size() == 1 && sub[0] != cid)) &&
+          seen_t.insert(sub).second) {
         trees_of_cid[cid].push_back(std::move(sub));
+      }
     };
-    add_tree(leaves_orig_[cp]);
-    auto ait = alt_trees_by_cp_.find(cp);
-    if (ait != alt_trees_by_cp_.end()) {
+    auto tit = char_tree_.find(ch);
+    if (tit != char_tree_.end())
+      add_tree(tit->second);
+    auto ait = char_all_trees_.find(ch);
+    if (ait != char_all_trees_.end()) {
       for (const auto& alt : ait->second)
-        add_tree(alt.leaves);
+        add_tree(alt);
     }
   }
 

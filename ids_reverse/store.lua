@@ -966,7 +966,7 @@ local function create_store_module(text)
     end
     self.py_post_data_off = dsec.off
     local entries_off = 4 + lookup_bytes
-    local total_entries = rd32_buf(buf, 4 + npy * 4)
+    local total_entries = rd32(buf, 4 + npy * 4)
     if entries_off + total_entries * 12 > #buf then
       self.has_py_post = false
       return
@@ -983,8 +983,8 @@ local function create_store_module(text)
     end
     self.py_post_ranges = {}
     for i = 0, npy - 1 do
-      local b = rd32_buf(buf, 4 + i * 4)
-      local e = rd32_buf(buf, 4 + (i + 1) * 4)
+      local b = rd32(buf, 4 + i * 4)
+      local e = rd32(buf, 4 + (i + 1) * 4)
       self.py_post_ranges[self.py_names[i + 1]] = { b, e }
     end
     self.has_py_post = true

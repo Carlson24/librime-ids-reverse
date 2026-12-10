@@ -1707,13 +1707,21 @@ def main():
 
     trees_of_cid = [[] for _ in range(N)]
     for cid, cp in enumerate(chars):
-        prim = [id_of_cp[ord(c)] for c in leaves_orig[cp] if len(c) == 1 and ord(c) in id_of_cp]
-        if len(prim) > 1 or (len(prim) == 1 and prim[0] != cid):
-            trees_of_cid[cid].append(prim)
-        for alt_clean, _ in alt_trees_by_cp.get(cp, ()):
-            ap = [id_of_cp[ord(c)] for c in alt_clean if len(c) == 1 and ord(c) in id_of_cp]
-            if len(ap) > 1 or (len(ap) == 1 and ap[0] != cid):
-                trees_of_cid[cid].append(ap)
+        ch = chr(cp)
+        seen_t = set()
+        tlist = []
+        prim_tree = char_tree.get(ch)
+        if prim_tree:
+            tlist.append(prim_tree)
+        for at in char_all_trees.get(ch, ()):
+            tlist.append(at)
+        for tr in tlist:
+            sub = [id_of_cp[ord(c)] for c in tr if len(c) == 1 and ord(c) in id_of_cp]
+            if len(sub) > 1 or (len(sub) == 1 and sub[0] != cid):
+                key = tuple(sub)
+                if key not in seen_t:
+                    seen_t.add(key)
+                    trees_of_cid[cid].append(sub)
 
     def self_pys_of_cid(cid):
         ctok = char_to_tok[cid]

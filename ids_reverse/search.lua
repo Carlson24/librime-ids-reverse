@@ -900,6 +900,27 @@ local function create_search_module(text, store_mod)
     return out
   end
 
+  local function contains_excluded(store, entries, id)
+    if not entries or (#entries.postings == 0 and #entries.self_ids == 0) then
+      return false
+    end
+    local self_set = entries._self_set
+    if not self_set and #entries.self_ids > 0 then
+      self_set = {}
+      for _, sid in ipairs(entries.self_ids) do self_set[sid] = true end
+      entries._self_set = self_set
+    end
+    if self_set and self_set[id] then return true end
+    local ex_words = entries._all_words
+    if ex_words then
+      return (ex_words[(id >> 6) + 1] & (1 << (id & 63))) ~= 0
+    end
+    for _, e in ipairs(entries.postings) do
+      if store:full_contains(e, id) then return true end
+    end
+    return false
+  end
+
   local function remove_excluded(store, entries, ids)
     if not entries or (#entries.postings == 0 and #entries.self_ids == 0)
        or #ids == 0 then
