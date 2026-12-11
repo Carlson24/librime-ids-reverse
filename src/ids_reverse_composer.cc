@@ -242,8 +242,22 @@ void IdsReverseProcessor::OnSelectAfter(Context* ctx) {
 }
 
 void IdsReverseProcessor::OnUpdate(Context* ctx) {
-  if (!IsReverseActive(ctx, config_.hybrid.prefix))
+  if (!IsReverseActive(ctx, config_.hybrid.prefix)) {
+    if (saved_auto_commit_) {
+      saved_auto_commit_ = false;
+      if (!ctx->get_option("_auto_commit"))
+        ctx->set_option("_auto_commit", true);
+    }
+    if (ctx->input().empty()) {
+      if (!ctx->get_property(kHybridStateProperty).empty())
+        ctx->set_property(kHybridStateProperty, "");
+      if (!ctx->get_property(kVariantsProperty).empty())
+        ctx->set_property(kVariantsProperty, "");
+      if (!ctx->get_property(kVariantsResultProperty).empty())
+        ctx->set_property(kVariantsResultProperty, "");
+    }
     return;
+  }
   if (!ctx->composition().empty())
     ctx->composition().back().prompt = config_.hybrid.tips;
 }
