@@ -56,6 +56,8 @@ enum SectionType {
   kSecLeafIdx = 21,
   kSecAltOff = 22,
   kSecAltData = 23,
+  kSecPyPostRec = 24,
+  kSecPyPostData = 25,
 };
 
 constexpr uint16_t kFlagIdSortedByFreq = 1;
@@ -415,36 +417,57 @@ class IdsStore {
       return nullptr;
     return FindKeyByToken(token, mult);
   }
+  const KeyEntry* FindPyPost(const std::string& py, int mult) const;
+  bool HasPost(uint16_t token) const {
+    if (FindKeyByToken(token, 1) != nullptr)
+      return true;
+    uint16_t ct = CanonToken(token);
+    return ct != token && FindKeyByToken(ct, 1) != nullptr;
+  }
+  bool has_py_post() const { return py_post_data_ != nullptr; }
+  const uint8_t* post_base() const { return post_; }
+  const uint8_t* py_post_base() const { return py_post_data_; }
+  uint16_t version() const { return version_; }
+
   const uint32_t* HeadIds(const KeyEntry& e) const {
     return reinterpret_cast<const uint32_t*>(post_ + e.head_off);
   }
-  const uint32_t* FullIds(const KeyEntry& e) const {
-    return reinterpret_cast<const uint32_t*>(post_ + e.full_off);
+  const uint32_t* FullIds(const KeyEntry& e,
+                          const uint8_t* base = nullptr) const {
+    const uint8_t* p = base ? base : post_;
+    return reinterpret_cast<const uint32_t*>(p + e.full_off);
   }
-  const uint64_t* FullWords(const KeyEntry& e) const {
-    return reinterpret_cast<const uint64_t*>(post_ + e.full_off);
+  const uint64_t* FullWords(const KeyEntry& e,
+                            const uint8_t* base = nullptr) const {
+    const uint8_t* p = base ? base : post_;
+    return reinterpret_cast<const uint64_t*>(p + e.full_off);
   }
   uint32_t word_count() const { return (num_chars_ + 63) >> 6; }
-  bool FullContains(const KeyEntry& e, uint32_t id) const {
+  bool FullContains(const KeyEntry& e,
+                    uint32_t id,
+                    const uint8_t* base = nullptr) const {
+    const uint8_t* p = base ? base : post_;
     if (e.kind == 0)
-      return SmallContains(e, id);
-    const uint64_t* w = reinterpret_cast<const uint64_t*>(post_ + e.full_off) +
+      return SmallContains(p, e, id);
+    const uint64_t* w = reinterpret_cast<const uint64_t*>(p + e.full_off) +
                         (static_cast<size_t>(id) >> 6);
     return (*w >> (id & 63)) & 1ULL;
   }
   template <class F>
-  void ForEachFull(const KeyEntry& e, F&& f) const {
+  void ForEachFull(const KeyEntry& e,
+                   F&& f,
+                   const uint8_t* base = nullptr) const {
+    const uint8_t* p = base ? base : post_;
     if (e.kind == 0) {
-      const uint32_t* a = reinterpret_cast<const uint32_t*>(post_ + e.full_off);
+      const uint32_t* a = reinterpret_cast<const uint32_t*>(p + e.full_off);
       for (uint32_t i = 0; i < e.full_cnt; ++i)
         if (!f(a[i]))
           return;
     } else {
-      const uint64_t* base =
-          reinterpret_cast<const uint64_t*>(post_ + e.full_off);
+      const uint64_t* wbase = reinterpret_cast<const uint64_t*>(p + e.full_off);
       const uint32_t words = word_count();
       for (uint32_t w = 0; w < words; ++w) {
-        uint64_t bits = base[w];
+        uint64_t bits = wbase[w];
         if (!bits)
           continue;
         const uint32_t base_id = w << 6;
@@ -490,7 +513,7 @@ class IdsStore {
   bool Parse();
   void EnsurePyCharParsed() const;
   void ApplyCustomRules(const fs::path& path);
-  bool SmallContains(const KeyEntry& e, uint32_t id) const;
+  bool SmallContains(const uint8_t* base, const KeyEntry& e, uint32_t id) const;
 
   struct MappedFile;
   std::shared_ptr<MappedFile> file_;  // mmap / 文件缓冲的所有权
@@ -521,6 +544,9 @@ class IdsStore {
   std::vector<uint32_t> alt_prefix_;
   const uint32_t* alt_off_ = nullptr;
   const uint8_t* alt_data_ = nullptr;
+  const uint8_t* py_post_data_ = nullptr;
+  std::vector<KeyRec> py_post_entries_;
+  std::unordered_map<std::string, std::pair<uint32_t, uint32_t>> py_post_ranges_;
 
   const uint8_t* pychar_sec_ = nullptr;
   uint64_t pychar_len_ = 0;
@@ -529,6 +555,7 @@ class IdsStore {
   uint32_t max_cp_ = 0;
   uint32_t num_tokens_ = 0;
   uint16_t flags_ = 0;
+  uint16_t version_ = 0;
 
   std::vector<std::string_view> token_sv_;
   std::vector<uint32_t> token_cp_;

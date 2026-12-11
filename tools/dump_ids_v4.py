@@ -18,7 +18,8 @@ SECTION_NAMES = {
     6: "LEAVES", 7: "ATOMS", 8: "COMPSET", 9: "COLD", 10: "TOKENS",
     11: "PY", 12: "KEY_LOOKUP", 13: "KEY_REC", 14: "POST",
     15: "VAR_OFF", 16: "VAR", 17: "TOK_CANON", 18: "ATOMIC_SET",
-    19: "LEAF_STRUCT", 20: "PY_CHAR",
+    19: "LEAF_STRUCT", 20: "PY_CHAR", 21: "LEAF_IDX",
+    22: "ALT_OFF", 23: "ALT_DATA", 24: "PY_POST_REC", 25: "PY_POST_DATA",
 }
 
 
@@ -33,15 +34,14 @@ def dump_ids4(bin_path, output_path=None, sample_count=None):
     header = blob[:32]
     magic, ver, flags, max_cp, num_chars, num_keys, num_sec = struct.unpack(
         '<4sHHIIII', header[:24])
-    if magic != b'IDS4':
-        print(f"Error: Invalid magic {magic}, expected IDS4")
-        return
-    if ver != 4:
-        print(f"Error: Unsupported IDS4 version {ver}, expected 4; "
+    if (magic == b'IDS5' and ver == 5) or (magic == b'IDS4' and ver == 4):
+        pass
+    else:
+        print(f"Error: Unsupported {magic!r} version {ver}, expected IDS5 v5 or IDS4 v4; "
               f"please regenerate ids_data.bin")
         return
 
-    print("=== IDS4 Binary Data Overview ===")
+    print(f"=== {magic.decode('ascii')} Binary Data Overview ===")
     print(f"File Size: {len(blob) / 1024 / 1024:.2f} MB")
     print(f"Magic: {magic.decode('ascii')} (Version {ver})")
     print(f"Total Characters: {num_chars}")

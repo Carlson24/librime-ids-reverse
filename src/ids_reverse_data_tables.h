@@ -1,6 +1,5 @@
 // Generated from tools/generate_data_v4.py. Do not edit by hand.
-// Regenerate with: python3 tools/gen_cpp_tables.py >
-// src/ids_reverse_data_tables.h
+// Regenerate with: python3 tools/gen_cpp_tables.py > src/ids_reverse_data_tables.h
 #ifndef RIME_IDS_REVERSE_IDS_REVERSE_DATA_TABLES_H_
 #define RIME_IDS_REVERSE_IDS_REVERSE_DATA_TABLES_H_
 
@@ -60,6 +59,9 @@ inline const std::vector<std::vector<std::string>>& EquivGroups() {
       {"貝", "贝"},
       {"頁", "页"},
       {"風", "风"},
+      {"飛", "飞"},
+      {"黽", "黾"},
+      {"齊", "齐"},
       {"齒", "齿"},
       {"日", "曰"},
       {"⻑", "長", "镸", "长"},
@@ -67,7 +69,7 @@ inline const std::vector<std::vector<std::string>>& EquivGroups() {
       {"㇒", "㇓", "丿"},
       {"㇐", "一"},
       {"㇑", "㇚", "丨", "亅"},
-      {"㇔", "㇣", "丶"},
+      {"㇔", "丶"},
       {"㇏", "乀", "乁"},
       {"㇁", "㇂", "㇃", "㇄", "㇅", "㇆", "㇇", "㇈", "㇉", "㇊", "㇋", "㇌", "㇍", "㇎", "㇕", "㇖", "㇗", "㇘", "㇛", "㇜", "㇞", "㇟", "㇠", "㇡", "㇢", "乙", "乚", "乛", "𠃊", "𠃋", "𠃌", "𠃍"},
       {"㇀", "㇙", "㇝"},
