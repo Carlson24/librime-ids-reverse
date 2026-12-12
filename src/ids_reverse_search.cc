@@ -2606,10 +2606,13 @@ std::vector<std::string> CollectRecursiveComponents(IdsStore& store,
     uint32_t id = store.IdOfCp(cp);
     if (id == kInvalidId || !visited.insert(id).second)
       continue;
-    std::string_view py;
-    std::string_view ids;
-    store.Cold(id, &py, &ids);
-    if (ids.empty() || !HasIdcInStr(std::string(ids)))
+    const uint8_t* py_ptr = nullptr;
+    uint16_t py_len = 0;
+    const uint8_t* ids_ptr = nullptr;
+    uint16_t ids_len = 0;
+    store.Cold(id, &py_ptr, &py_len, &ids_ptr, &ids_len);
+    std::string ids_str(reinterpret_cast<const char*>(ids_ptr), ids_len);
+    if (ids_str.empty() || !HasIdcInStr(ids_str))
       continue;
     const uint16_t* tokens = nullptr;
     uint16_t n = 0;
