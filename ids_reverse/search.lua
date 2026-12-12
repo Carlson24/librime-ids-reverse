@@ -2365,12 +2365,40 @@ local function create_search_module(text, store_mod)
     return results
   end
 
+  local function collect_recursive_components(store, ch)
+    local out, seen, visited = {}, {}, {}
+    local function dfs(comp, depth)
+      if depth > 6 or utf8_length(comp) ~= 1 then return end
+      local cp = decode_next(comp, 0)
+      if cp == 0 then return end
+      local id = store:id_of_cp(cp)
+      if id == INVALID_ID or visited[id] then return end
+      visited[id] = true
+      for _, t in ipairs(store:leaves(id)) do
+        local s = store:token_str_of(t)
+        if s ~= "" and s ~= comp then
+          if not seen[s] then
+            seen[s] = true
+            out[#out + 1] = s
+          end
+          if not store:is_atomic_token(t)
+             and not store:is_atomic_token(store:canon_token(t)) then
+            dfs(s, depth + 1)
+          end
+        end
+      end
+    end
+    dfs(ch, 0)
+    if #out == 0 then out[1] = ch end
+    return out
+  end
+
   --- O 模式（汉字部件检字）：求值 RPN 状态层并检索复合汉字 ID 列表。
   function M.search_hybrid(store, components, codec, max_results, disabled_blocks)
     if #components == 0 then return {} end
     if #components == 2 and utf8_length(components[1]) == 1
        and has_han_char(components[1]) and components[2] == "-" then
-      local leaves = top_leaves_of_component(store, components[1], true)
+      local leaves = collect_recursive_components(store, components[1])
       local results = pure_subtraction_results(store, leaves)
       if #results > max_results then
         local trimmed = {}

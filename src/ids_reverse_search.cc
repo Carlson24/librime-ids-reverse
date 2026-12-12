@@ -2575,6 +2575,44 @@ bool EvaluateRpnLayers(IdsStore& store,
 
 }  // namespace
 
+std::vector<std::string> CollectRecursiveComponents(IdsStore& store,
+                                                    const std::string& ch) {
+  std::vector<std::string> out;
+  hash_set<std::string> seen;
+  hash_set<uint32_t> visited;
+  auto dfs = [&](auto& self, const std::string& comp, int depth) -> void {
+    if (depth > 6 || Utf8Length(comp) != 1)
+      return;
+    size_t pos = 0;
+    uint32_t cp = DecodeNext(comp, &pos);
+    if (!cp)
+      return;
+    uint32_t id = store.IdOfCp(cp);
+    if (id == kInvalidId || !visited.insert(id).second)
+      return;
+    const uint16_t* tokens = nullptr;
+    uint16_t n = 0;
+    store.Leaves(id, &tokens, &n);
+    for (uint16_t i = 0; i < n; ++i) {
+      uint16_t t = tokens[i];
+      std::string_view sv = store.TokenStr(t);
+      if (sv.empty() || sv == comp)
+        continue;
+      std::string s(sv);
+      if (seen.insert(s).second)
+        out.push_back(s);
+      if (!store.IsAtomicToken(t) &&
+          !store.IsAtomicToken(store.CanonToken(t))) {
+        self(self, s, depth + 1);
+      }
+    }
+  };
+  dfs(dfs, ch, 0);
+  if (out.empty())
+    out.push_back(ch);
+  return out;
+}
+
 std::vector<uint32_t> SearchHybrid(IdsStore& store,
                                    const std::vector<std::string>& components,
                                    const InputCodec& codec,
@@ -2585,7 +2623,7 @@ std::vector<uint32_t> SearchHybrid(IdsStore& store,
   if (components.size() == 2 && Utf8Length(components[0]) == 1 &&
       HasHanChar(components[0]) && components[1] == "-") {
     std::vector<std::string> leaves =
-        TopLeavesOfComponent(store, components[0], /*preserve_glyph=*/true);
+        CollectRecursiveComponents(store, components[0]);
     std::vector<uint32_t> results = PureSubtractionResults(store, leaves);
     if (results.size() > max_results)
       results.resize(max_results);
