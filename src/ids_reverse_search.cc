@@ -2582,6 +2582,15 @@ std::vector<uint32_t> SearchHybrid(IdsStore& store,
                                    const rime::hash_set<int>* disabled_blocks) {
   if (components.empty())
     return {};
+  if (components.size() == 2 && Utf8Length(components[0]) == 1 &&
+      HasHanChar(components[0]) && components[1] == "-") {
+    std::vector<std::string> leaves =
+        TopLeavesOfComponent(store, components[0], /*preserve_glyph=*/true);
+    std::vector<uint32_t> results = PureSubtractionResults(store, leaves);
+    if (results.size() > max_results)
+      results.resize(max_results);
+    return results;
+  }
 
   RpnEvaluation eval;
   bool pure_sub = false;

@@ -16,6 +16,8 @@ local function create_config_module(text, store_mod, codec_mod)
   local to_lower_ascii = text.to_lower_ascii
   local decode_next = text.decode_next
   local last_utf8_char_bytes = text.last_utf8_char_bytes
+  local utf8_length = text.utf8_length
+  local has_han_char = text.has_han_char
   local is_component_code_point = text.is_component_code_point
 
   -- Context 属性名与状态标签常量，供 processor / segmentor / translator / filter 共享。
@@ -329,7 +331,23 @@ local function create_config_module(text, store_mod, codec_mod)
   end
 
   --- 按当前已确认部件层模拟计算 RPN 栈深，判断运算符 (`+` / `-` / `!`) 是否合法。
+  function M.is_single_char_decomp_trigger(components)
+    return #components == 1
+      and utf8_length(components[1]) == 1
+      and has_han_char(components[1])
+  end
+
+  function M.is_single_char_decomp_state(components)
+    return #components == 2
+      and utf8_length(components[1]) == 1
+      and has_han_char(components[1])
+      and components[2] == "-"
+  end
+
   function M.rpn_can_apply(components, op)
+    if op == "-" and M.is_single_char_decomp_trigger(components) then
+      return true
+    end
     local depth = 0
     for _, component in ipairs(components) do
       if component == "+" or component == "-" then

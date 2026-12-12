@@ -69,7 +69,19 @@ int RpnStackDepth(const std::vector<std::string>& components) {
   return depth;
 }
 
+bool IsSingleCharDecompTrigger(const std::vector<std::string>& components) {
+  return components.size() == 1 && Utf8Length(components[0]) == 1 &&
+         HasHanChar(components[0]);
+}
+
+bool IsSingleCharDecompState(const std::vector<std::string>& components) {
+  return components.size() == 2 && Utf8Length(components[0]) == 1 &&
+         HasHanChar(components[0]) && components[1] == "-";
+}
+
 bool CanApplyRpnOperator(const std::vector<std::string>& components, char op) {
+  if (op == '-' && IsSingleCharDecompTrigger(components))
+    return true;
   int depth = RpnStackDepth(components);
   if (depth < 0)
     return false;
@@ -589,6 +601,11 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
     return rime::kAccepted;
 
   if (is_letter || is_minus || is_plus || is_exclude) {
+    HybridState st_check = ReadHybridState(ctx, config_.hybrid.prefix);
+    if (st_check.pending.empty() &&
+        IsSingleCharDecompState(st_check.components)) {
+      return rime::kAccepted;
+    }
     // 异体字替换后继续输入：确保异体字已作为独立部件存在，
     // 让后续运算作用于它，而不是把它留作 pending 原始输入。
     const std::string variant_result =

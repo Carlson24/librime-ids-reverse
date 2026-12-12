@@ -42,6 +42,7 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
   local shorten_last_component_char = config_mod.shorten_last_component_char
   local build_hybrid_input = config_mod.build_hybrid_input
   local has_variants = config_mod.has_variants
+  local is_single_char_decomp_state = config_mod.is_single_char_decomp_state
   local enter_o_mode = config_mod.enter_o_mode
   local leave_o_mode = config_mod.leave_o_mode
   local selected_segment = config_mod.selected_segment
@@ -406,6 +407,11 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
     end
 
     if is_letter or is_minus or is_plus or is_exclude then
+      local st_check = read_hybrid_state(ctx, env.config.hybrid.prefix)
+      if st_check.pending == ""
+         and is_single_char_decomp_state(st_check.components) then
+        return 1
+      end
       local variant_result = ctx:get_property(VARIANTS_RESULT_PROPERTY)
       if variant_result ~= "" then
         local st = read_hybrid_state(ctx, env.config.hybrid.prefix)

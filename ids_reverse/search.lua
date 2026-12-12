@@ -16,6 +16,8 @@ local function create_search_module(text, store_mod)
   local decode_next = text.decode_next
   local cp_to_utf8 = text.cp_to_utf8
   local utf8_chars = text.utf8_chars
+  local utf8_length = text.utf8_length
+  local has_han_char = text.has_han_char
   local canon = text.canon
   local boost_exact_structure = text.boost_exact_structure
   local boost_exact_order = text.boost_exact_order
@@ -2366,6 +2368,17 @@ local function create_search_module(text, store_mod)
   --- O 模式（汉字部件检字）：求值 RPN 状态层并检索复合汉字 ID 列表。
   function M.search_hybrid(store, components, codec, max_results, disabled_blocks)
     if #components == 0 then return {} end
+    if #components == 2 and utf8_length(components[1]) == 1
+       and has_han_char(components[1]) and components[2] == "-" then
+      local leaves = top_leaves_of_component(store, components[1], true)
+      local results = pure_subtraction_results(store, leaves)
+      if #results > max_results then
+        local trimmed = {}
+        for i = 1, max_results do trimmed[i] = results[i] end
+        return trimmed
+      end
+      return results
+    end
     local cache_key = table.concat(components, "\1") .. ":" .. codec.id .. ":"
                       .. max_results .. disabled_cache_key(disabled_blocks)
     local hit = cache_get(hybrid_cache, cache_key)
