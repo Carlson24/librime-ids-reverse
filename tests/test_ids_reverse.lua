@@ -356,16 +356,15 @@ ok(da_decomp == "辶大", "O 达- 保留原始字形 辶 大")
 local mu_decomp = chars(hybrid({ "木", "-" }))
 ok(mu_decomp == "十人", "O 木- 返回组成部件 十 人")
 local zhao_decomp = chars(hybrid({ "照", "-" }))
-ok(contains(zhao_decomp, "昭") and contains(zhao_decomp, "日")
-   and contains(zhao_decomp, "刀") and contains(zhao_decomp, "口")
-   and contains(zhao_decomp, "灬"),
-   "O 照- 递归返回所有拆解部件 昭 日 刀 口 灬")
+ok(zhao_decomp == "昭灬日召刀口",
+   "O 照- 按广度优先返回 昭 灬 日 召 刀 口")
 local zhang_decomp = chars(hybrid({ "章", "-" }))
 ok(zhang_decomp == "立早日十", "O 章- 递归返回 立 早 日 十")
 local long_decomp = chars(hybrid({ "龍", "-" }))
-ok(contains(long_decomp, "𦚏") and contains(long_decomp, "立")
-   and contains(long_decomp, "𳑳"),
-   "O 龍- 递归返回所有拆解部件")
+ok(long_decomp == "𦚏𳑳立⺝𠃑一乚三冂二"
+   and not contains(long_decomp, "弯")
+   and not contains(long_decomp, "钩"),
+   "O 龍- 按大拆优先递归返回且不含弯/钩等笔画名")
 ok(#hybrid({ "森林", "-" }) == 0, "O 森林- 多字词不触发单字拆解")
 ok(#hybrid({ "m", "-" }) == 0, "O m- 非汉字不触发单字拆解")
 ok(I.rpn_can_apply({ "木" }, "-"), "单字后允许按 - 触发拆解")

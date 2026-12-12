@@ -2575,21 +2575,42 @@ bool EvaluateRpnLayers(IdsStore& store,
 
 }  // namespace
 
+bool HasIdcInStr(const std::string& s) {
+  size_t i = 0;
+  while (i < s.size()) {
+    uint32_t cp = DecodeNext(s, &i);
+    if (IsIdc(cp))
+      return true;
+  }
+  return false;
+}
+
 std::vector<std::string> CollectRecursiveComponents(IdsStore& store,
                                                     const std::string& ch) {
   std::vector<std::string> out;
   hash_set<std::string> seen;
   hash_set<uint32_t> visited;
-  auto dfs = [&](auto& self, const std::string& comp, int depth) -> void {
+  std::vector<std::pair<std::string, int>> queue;
+  queue.emplace_back(ch, 0);
+  size_t head = 0;
+  while (head < queue.size()) {
+    std::string comp = std::move(queue[head].first);
+    int depth = queue[head].second;
+    ++head;
     if (depth > 6 || Utf8Length(comp) != 1)
-      return;
+      continue;
     size_t pos = 0;
     uint32_t cp = DecodeNext(comp, &pos);
     if (!cp)
-      return;
+      continue;
     uint32_t id = store.IdOfCp(cp);
     if (id == kInvalidId || !visited.insert(id).second)
-      return;
+      continue;
+    std::string_view py;
+    std::string_view ids;
+    store.Cold(id, &py, &ids);
+    if (ids.empty() || !HasIdcInStr(std::string(ids)))
+      continue;
     const uint16_t* tokens = nullptr;
     uint16_t n = 0;
     store.Leaves(id, &tokens, &n);
@@ -2603,11 +2624,10 @@ std::vector<std::string> CollectRecursiveComponents(IdsStore& store,
         out.push_back(s);
       if (!store.IsAtomicToken(t) &&
           !store.IsAtomicToken(store.CanonToken(t))) {
-        self(self, s, depth + 1);
+        queue.emplace_back(std::move(s), depth + 1);
       }
     }
-  };
-  dfs(dfs, ch, 0);
+  }
   if (out.empty())
     out.push_back(ch);
   return out;

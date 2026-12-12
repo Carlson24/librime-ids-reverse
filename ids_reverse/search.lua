@@ -2365,30 +2365,50 @@ local function create_search_module(text, store_mod)
     return results
   end
 
+  local function has_idc_str(ids)
+    if not ids or ids == "" then return false end
+    local i = 0
+    while i < #ids do
+      local cp
+      cp, i = decode_next(ids, i)
+      if cp >= 0x2FF0 and cp <= 0x2FFF then return true end
+      if cp == 0 then break end
+    end
+    return false
+  end
+
   local function collect_recursive_components(store, ch)
     local out, seen, visited = {}, {}, {}
-    local function dfs(comp, depth)
-      if depth > 6 or utf8_length(comp) ~= 1 then return end
-      local cp = decode_next(comp, 0)
-      if cp == 0 then return end
-      local id = store:id_of_cp(cp)
-      if id == INVALID_ID or visited[id] then return end
-      visited[id] = true
-      for _, t in ipairs(store:leaves(id)) do
-        local s = store:token_str_of(t)
-        if s ~= "" and s ~= comp then
-          if not seen[s] then
-            seen[s] = true
-            out[#out + 1] = s
-          end
-          if not store:is_atomic_token(t)
-             and not store:is_atomic_token(store:canon_token(t)) then
-            dfs(s, depth + 1)
+    local queue = { { comp = ch, depth = 0 } }
+    local head = 1
+    while head <= #queue do
+      local cur = queue[head]
+      head = head + 1
+      local comp, depth = cur.comp, cur.depth
+      if depth <= 6 and utf8_length(comp) == 1 then
+        local cp = decode_next(comp, 0)
+        local id = cp ~= 0 and store:id_of_cp(cp) or INVALID_ID
+        if id ~= INVALID_ID and not visited[id] then
+          visited[id] = true
+          local _, ids = store:cold(id)
+          if has_idc_str(ids) then
+            for _, t in ipairs(store:leaves(id)) do
+              local s = store:token_str_of(t)
+              if s ~= "" and s ~= comp then
+                if not seen[s] then
+                  seen[s] = true
+                  out[#out + 1] = s
+                end
+                if not store:is_atomic_token(t)
+                   and not store:is_atomic_token(store:canon_token(t)) then
+                  queue[#queue + 1] = { comp = s, depth = depth + 1 }
+                end
+              end
+            end
           end
         end
       end
     end
-    dfs(ch, 0)
     if #out == 0 then out[1] = ch end
     return out
   end
