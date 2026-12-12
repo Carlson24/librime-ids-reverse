@@ -475,6 +475,12 @@ I 模式和 O 模式都不再依赖 `recognizer/patterns/ids_reverse` 和 `match
 librime 提供部署任务 hook 时（本仓库的 `lyraime-librime` 分支），维护部署会
 自动调用 `ids_reverse_data_update`：
 
+> 只有 `default.yaml`（含 `default.custom.yaml` 合并结果）的 `schema_list`
+> 中至少一个方案在 `engine/processors`、`engine/segmentors`、
+> `engine/translators` 或 `engine/filters` 里明确列出 C++ 版
+> `ids_reverse_*` 组件时，才会生成 `ids_data.bin`。未挂载或只使用 Lua
+> 组件时跳过生成。
+
 1. 从用户目录读取手动提供的原始 IDS 数据；
 2. 使用插件自带的 `pinyin_readings.txt` / `nfkd_compat.txt`；
 3. 生成 `<用户数据目录>/build/ids_data.bin`；

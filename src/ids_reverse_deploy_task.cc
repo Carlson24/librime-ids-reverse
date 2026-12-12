@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <rime/common.h>
+#include <rime/config.h>
 
 #include "ids_reverse_data_builder.h"
 
@@ -19,6 +20,55 @@ namespace {
 
 constexpr uint32_t kBuilderVersion = 1;
 constexpr char kStampSuffix[] = ".stamp";
+
+constexpr const char* kEngineComponentLists[] = {
+    "engine/processors",
+    "engine/segmentors",
+    "engine/translators",
+    "engine/filters",
+};
+
+constexpr const char* kIdsReverseComponents[] = {
+    "ids_reverse_processor",
+    "ids_reverse_segmentor",
+    "ids_reverse_translator",
+    "ids_reverse_filter",
+};
+
+// 从 engine 组件项中取出 prescription；支持字符串和 {name: ...} 两种写法。
+std::string ComponentPrescription(const rime::an<rime::ConfigItem>& item) {
+  if (auto value = rime::As<rime::ConfigValue>(item))
+    return value->str();
+  if (auto map = rime::As<rime::ConfigMap>(item)) {
+    if (auto name = map->GetValue("name"))
+      return name->str();
+  }
+  return {};
+}
+
+bool IsIdsReverseComponent(const std::string& prescription) {
+  const std::string klass = prescription.substr(0, prescription.find('@'));
+  for (const char* name : kIdsReverseComponents) {
+    if (klass == name)
+      return true;
+  }
+  return false;
+}
+
+bool SchemaConfigUsesIdsReverse(rime::Config* config) {
+  if (!config)
+    return false;
+  for (const char* list_key : kEngineComponentLists) {
+    auto list = config->GetList(list_key);
+    if (!list)
+      continue;
+    for (size_t i = 0; i < list->size(); ++i) {
+      if (IsIdsReverseComponent(ComponentPrescription(list->GetAt(i))))
+        return true;
+    }
+  }
+  return false;
+}
 
 std::string HashToHex(uint64_t value) {
   static const char kHex[] = "0123456789abcdef";
@@ -203,6 +253,49 @@ bool IsUpToDate(const IdsDataSources& sources, const fs::path& output) {
 }
 
 }  // namespace
+
+bool AnySchemaUsesIdsReverseComponents() {
+  auto* config_component = rime::Config::Require("config");
+  auto* schema_component = rime::Config::Require("schema");
+  if (!config_component || !schema_component) {
+    LOG(WARNING) << "ids_reverse: config components unavailable; skip data "
+                    "generation.";
+    return false;
+  }
+
+  rime::the<rime::Config> default_config(config_component->Create("default"));
+  if (!default_config) {
+    LOG(WARNING) << "ids_reverse: cannot load default config; skip data "
+                    "generation.";
+    return false;
+  }
+  auto schema_list = default_config->GetList("schema_list");
+  if (!schema_list) {
+    LOG(INFO) << "ids_reverse: schema list not defined; skip data generation.";
+    return false;
+  }
+
+  for (size_t i = 0; i < schema_list->size(); ++i) {
+    auto item = rime::As<rime::ConfigMap>(schema_list->GetAt(i));
+    if (!item)
+      continue;
+    auto schema_property = item->GetValue("schema");
+    if (!schema_property || schema_property->str().empty())
+      continue;
+    const std::string& schema_id = schema_property->str();
+    rime::the<rime::Config> schema_config(schema_component->Create(schema_id));
+    if (!schema_config) {
+      LOG(WARNING) << "ids_reverse: cannot load schema config: " << schema_id;
+      continue;
+    }
+    if (SchemaConfigUsesIdsReverse(schema_config.get())) {
+      LOG(INFO) << "ids_reverse: schema '" << schema_id
+                << "' uses ids_reverse components.";
+      return true;
+    }
+  }
+  return false;
+}
 
 bool FindIdsDataSources(const rime::Deployer& deployer, IdsDataSources* out) {
   const auto roots = DataRoots(deployer);

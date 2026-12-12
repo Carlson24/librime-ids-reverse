@@ -22,6 +22,11 @@ class IdsReverseDataUpdateTask : public rime::DeploymentTask {
 // 原始数据与派生表。缺少必需文件时返回 false。
 bool FindIdsDataSources(const rime::Deployer& deployer, IdsDataSources* out);
 
+// 判断 schema_list 中是否有方案在 engine 组件列表里明确使用了 C++ 版
+// ids_reverse 组件（processor/segmentor/translator/filter）。Lua 组件不计入。
+// 配置不可读时返回 false，避免在无法确认使用的情况下生成数据。
+bool AnySchemaUsesIdsReverseComponents();
+
 }  // namespace ids_reverse
 
 #endif  // RIME_IDS_REVERSE_IDS_REVERSE_DEPLOY_TASK_H_

@@ -85,6 +85,9 @@ cmake --build build --target rime-ids-reverse -j
   `<shared_data>/ids_reverse/`.
 - The output defaults to `<user_data>/build/ids_data.bin`; override with
   `RIME_IDS_REVERSE_DATA_FILE`.
+- Data generation is scheduled only when a schema in `schema_list` explicitly
+  lists a C++ `ids_reverse_*` component in an engine section. Lua-only schemas
+  do not trigger it.
 - If the running librime has no deploy hook (upstream `master`), provider
   registration is skipped at compile time and/or runtime; the plugin still
   loads and uses a manually supplied `ids_data.bin`.

@@ -23,6 +23,11 @@ Bool IdsReverseDeployProvider(void* /*context*/) {
     Api* api = rime_get_api();
     if (!api || !RIME_API_AVAILABLE(api, schedule_task))
       return True;
+    if (!ids_reverse::AnySchemaUsesIdsReverseComponents()) {
+      LOG(INFO) << "ids_reverse: no schema uses ids_reverse components; skip "
+                   "data generation.";
+      return True;
+    }
     auto& deployer = Service::instance().deployer();
     ids_reverse::IdsDataSources sources;
     if (!ids_reverse::FindIdsDataSources(deployer, &sources)) {
