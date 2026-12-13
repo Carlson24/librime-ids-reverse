@@ -23,12 +23,12 @@ C++ 版不需要 Lua；I 模式只依赖 `ids_data.bin`，O 模式的部件候�
 
 ---
 
-## 数据格式（IDS4 v4）
+## 数据格式（IDS5 v5）
 
-单文件 `ids_data.bin`（约 15.7MB），面向**查询延迟**设计：`mmap` 惰性映射、
+单文件 `ids_data.bin`（约 20.1MB），面向**查询延迟**设计：`mmap` 惰性映射、
 稠密字 id、整数部件匹配、预计算叶子/原子部件、整数倒排键、每键连续 postings。
 
-> IDS4 v4 必须包含 `PY_CHAR` section。旧 v3/v2/v1/IDS3 数据文件会在加载时报错，
+> IDS5 v5 必须包含 `PY_CHAR` 等 section。旧 v4/v3/v2/v1/IDS3 数据文件会在加载时报错，
 > 需要重新生成 `ids_data.bin`。
 
 - **稠密 id**：103k+ 汉字映射到 `0..N-1`（`CP2ID`/`ID2CP`）。
@@ -83,7 +83,7 @@ POST → COLD → VAR → ID2CP`。Section 5（ALTS）和 8（COMPSET）保留�
 plugins/ids-reverse/ids_reverse.lua          # 入口与子模块装配、_internal 导出
 plugins/ids-reverse/ids_reverse/
 ├── text.lua        # UTF-8 编解码、CANON_MAP 归一化、IDS/comment 格式化
-├── store.lua       # IDS4 v4 分页二进制读取与 ids_custom.txt 自定义规则
+├── store.lua       # IDS5 v5 分页二进制读取与 ids_custom.txt 自定义规则
 ├── regex.lua       # 极简 Boost.Regex 子集与拼写代数快路径编译
 ├── codec.lua       # 拼写代数编解码器 (Codec) 与音节 DP 切分
 ├── search.lua      # 部件分解、倒排求交、RPN 代数与排序
@@ -234,7 +234,7 @@ engine:
 ids_reverse:
   data_file: build/ids_data.bin
   custom_file: ids_custom.txt
-  max_results: 60
+  max_results: 150
   # 输入编码：Rime 拼写代数规则。留空或省略 = 全拼。
   # algebra:
   #   - xform/^zh/v/
@@ -248,6 +248,7 @@ ids_reverse:
   ids_format: unicode            # unicode | bracket | plain
   variant_trigger: "/"           # O 模式异体字查询触发符，可自定义
   variant_replace_key: "Shift+V" # 用选中异体字替换 preedit 原字
+  unshifted_operators: true      # O 模式是否免 Shift 按 =/- 输入 +/-（设为 false 可避让减号/等号翻页）
   ids_commit_key: "Control+Shift+I" # 上屏高亮候选的 IDS 结构；留空关闭
   # disabled_blocks: [扩A, 扩展B]
 
@@ -439,7 +440,7 @@ patch:
   ids_reverse:
     data_file: build/ids_data.bin
     custom_file: ids_custom.txt
-    max_results: 60
+    max_results: 150
     # 留空 = 全拼；需要双拼/简拼/模糊音时填写 Rime 拼写代数规则。
     # algebra:
     #   - xform/^zh/v/
@@ -453,6 +454,7 @@ patch:
     variant_trigger: "/"
     variant_replace_key: "Shift+V"
     ids_commit_key: "Control+Shift+I"
+    unshifted_operators: true
     search_prefix: "I"
     search_tag: ids_reverse_search
     search_tips: "〔部首拼音检字〕"
@@ -545,9 +547,9 @@ python3 tools/generate_data_v4.py    # 依赖 pypinyin
 - `ids_variants.txt`（异体字表，`原始汉字\t异体字（空格分隔）`）
 - `wanxiang_charset.dict.yaml`（可选的本地字符集来源，不存在则跳过）
 
-产出 `data/ids_data.bin`（IDS4 v4，约 15.7MB）。该文件被 `.gitignore` 忽略，需要本地生成或从发布包获取。
+产出 `data/ids_data.bin`（IDS5 v5，约 20.1MB）。该文件被 `.gitignore` 忽略，需要本地生成或从发布包获取。
 
-> IDS4 v4 与 v3/v2/v1、旧 IDS3 数据文件不兼容。升级插件后必须重新生成 `ids_data.bin`；
+> IDS5 v5 与 v4/v3/v2/v1、旧 IDS3 数据文件不兼容。升级插件后必须重新生成 `ids_data.bin`；
 > 读取到旧版本号时会直接加载失败。
 
 C++ 生成器与 Python 生成器应逐字节一致，可用以下脚本对拍：
@@ -573,7 +575,7 @@ python3 tools/dump_ids_v4.py data/ids_data.bin
 在 GitHub 的 **Actions → Build and publish IDS data → Run workflow** 中运行。默认会：
 
 - 使用 Python 3.14 + `pypinyin==0.55.0` 生成 `ids_data.bin`；
-- 校验 IDS4 v4 结构并运行 Lua 功能测试；
+- 校验 IDS5 v5 结构并运行 Lua 功能测试；
 - 打包 `ids_reverse_data_sources.zip`（解压后得到 `ids_reverse/`，放入用户数据目录即可）；
 - 上传 `ids_data.bin` / `ids_reverse_data_sources.zip` 及对应 `.sha256` 作为 workflow artifact；
 - 创建或更新 `ids-data-latest` Release 并覆盖其中的资产。
@@ -709,6 +711,7 @@ ids_reverse:
 - `O渺水少+-` → `目`
 - `O渺沙少-` → 中间结果 `氵`；再输入 `-` 得到 `眇`
 - `O森木木+-` → `木`
+- `O<单字>-`（如 `O龍-`、`O照-`）：状态栈只有 1 层且为单个汉字时按 `-`，按广度优先顺序递归展示拆分部件，选中后直接上屏并退出 O 模式
 - 运算符、部件和编码都按状态层逐层退格；删除运算符后立即按新表达式刷新候选
 
 性能目标：单字查询 <0.1ms、多项查询 <1ms。
