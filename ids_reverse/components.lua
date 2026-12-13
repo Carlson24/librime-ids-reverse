@@ -350,11 +350,15 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
                       and repr:match("^[A-Za-z]$") ~= nil
     local is_variant = not ctrl and not alt
                        and (code == 0x2F or repr == "/" or repr == "slash")
+    local unshifted_ops = env.config.unshifted_operators ~= false
     local is_minus = not ctrl and not alt
-                     and (code == 0x2D or repr == "minus" or repr == "-")
+                     and (code == 0x5F or repr == "underscore" or repr == "_"
+                          or (unshifted_ops
+                              and (code == 0x2D or repr == "minus" or repr == "-")))
     local is_plus = not ctrl and not alt
-                    and (code == 0x2B or code == 0x3D or repr == "plus"
-                         or repr == "equal" or repr == "+" or repr == "=")
+                    and (code == 0x2B or repr == "plus" or repr == "+"
+                         or (unshifted_ops
+                             and (code == 0x3D or repr == "equal" or repr == "=")))
     local is_exclude = not ctrl and not alt
                        and (code == 0x21 or repr == "!" or repr == "exclam"
                             or (code == 0x31 and shift))

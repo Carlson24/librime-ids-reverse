@@ -502,6 +502,7 @@ ok(not excl_set["啉"], "提前截断路径与排除操作符(!)一致")
 
 -- 方案 A 兼容拆法（ALT_TREES）与 150 候选上限回归测试
 ok(I.load_config({}).max_results == 150, "Lua 默认 max_results 为 150")
+ok(I.load_config({}).unshifted_operators == true, "Lua 默认开启免 Shift 加减号 (unshifted_operators)")
 ok(#(store:alt_trees(store:id_of_cp(utf8.codepoint("束")))) >= 1,
    "束 存在 ALT_TREES 兼容拆法")
 

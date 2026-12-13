@@ -45,6 +45,7 @@ struct ReverseConfig {
   bool show_ids = true;
   bool show_unicode = true;
   bool show_block = true;
+  bool unshifted_operators = true;
   bool has_sw_pinyin = false;
   bool has_sw_ids = false;
   bool has_sw_unicode = false;

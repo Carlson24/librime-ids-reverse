@@ -525,11 +525,15 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
                    std::isalpha(static_cast<unsigned char>(repr[0]));
   bool is_variant =
       !ctrl && !alt && (code == XK_slash || repr == "/" || repr == "slash");
-  bool is_minus =
-      !ctrl && !alt && (code == XK_minus || repr == "minus" || repr == "-");
+  bool is_minus = !ctrl && !alt &&
+                  (code == XK_underscore || repr == "underscore" ||
+                   repr == "_" ||
+                   (config_.unshifted_operators &&
+                    (code == XK_minus || repr == "minus" || repr == "-")));
   bool is_plus = !ctrl && !alt &&
-                 (code == XK_plus || code == XK_equal || repr == "plus" ||
-                  repr == "equal" || repr == "+" || repr == "=");
+                 (code == XK_plus || repr == "plus" || repr == "+" ||
+                  (config_.unshifted_operators &&
+                   (code == XK_equal || repr == "equal" || repr == "=")));
   bool is_exclude = !ctrl && !alt &&
                     (code == XK_exclam || repr == "!" || repr == "exclam" ||
                      (code == XK_1 && shift));

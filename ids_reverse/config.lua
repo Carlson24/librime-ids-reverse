@@ -50,6 +50,7 @@ local function create_config_module(text, store_mod, codec_mod)
       show_ids = true,
       show_unicode = true,
       show_block = true,
+      unshifted_operators = true,
       has_sw_pinyin = false,
       has_sw_ids = false,
       has_sw_unicode = false,
@@ -128,6 +129,8 @@ local function create_config_module(text, store_mod, codec_mod)
     if v ~= nil then cfg.show_unicode = v end
     v = conf:get_bool(ns .. "/show_block")
     if v ~= nil then cfg.show_block = v end
+    v = conf:get_bool(ns .. "/unshifted_operators")
+    if v ~= nil then cfg.unshifted_operators = v end
 
     if cfg.variant_trigger == "" then cfg.variant_trigger = "/" end
     if cfg.variant_replace_key == "" then cfg.variant_replace_key = "Shift+V" end
