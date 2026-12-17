@@ -1,7 +1,7 @@
 //
-// ids_reverse_data_builder.cc — 部署期 IDS4 数据生成器。
+// ids_reverse_data_builder.cc — 部署期 IDS5 v6 数据生成器。
 //
-// 这是 tools/generate_data_v4.py 的 C++ 移植。目标是与 Python 版本逐字节
+// 这是 tools/generate_data_v6.py 的 C++ 移植。目标是与 Python 版本逐字节
 // 一致；tests/compare_data_builder.sh 负责对拍。
 //
 #include "ids_reverse_data_builder.h"
@@ -39,12 +39,13 @@ using Weight = int64_t;
 using Counts = std::unordered_map<std::string, int>;
 
 constexpr uint32_t kMaxCp = 0x33500;
-constexpr uint32_t kIds5Version = 5;
+constexpr uint32_t kIds5Version = 6;
 constexpr size_t kPostingHead = 1024;
 constexpr int kAtomMaxDepth = 8;
 
 struct PinyinEntry {
   std::vector<std::string> tone;
+  std::vector<std::string> numbered;
   std::vector<std::string> normal;
 };
 
@@ -146,18 +147,20 @@ bool IsSingleChar(const std::string& s) {
   return Utf8Length(s) == 1;
 }
 
-bool IsAlphaPinyin(const std::string& s) {
-  if (s.empty())
+bool IsTonedPinyin(const std::string& s) {
+  if (s.size() < 2)
     return false;
-  for (unsigned char c : s) {
-    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
+  for (size_t i = 0; i + 1 < s.size(); ++i) {
+    unsigned char c = static_cast<unsigned char>(s[i]);
+    if (c < 'a' || c > 'z')
       return false;
   }
-  return true;
+  unsigned char last = static_cast<unsigned char>(s.back());
+  return last >= '1' && last <= '5';
 }
 
 bool IsIdsOperator(uint32_t cp) {
-  // 与 generate_data_v4.py 的 idc 集合一致。
+  // 与 generate_data_v6.py 的 idc 集合一致。
   if (cp >= 0x2FF0 && cp <= 0x2FFF)
     return true;
   return cp == 0x303E || cp == 0x31EF || cp == 0xFF1F;
@@ -414,25 +417,25 @@ std::string CpLower(uint32_t cp) {
   return CpToUtf8(cp);
 }
 
-std::string StripTone(const std::string& s) {
+std::string NumberedTone(const std::string& s) {
   std::string replaced;
   size_t i = 0;
   while (i < s.size()) {
     size_t old = i;
     uint32_t cp = DecodeNext(s, &i);
-    if (cp == 0x00FC)  // ü
+    if (cp == 0x00FC || cp == 0x00DC)  // ü / Ü
       replaced.push_back('v');
-    else if (cp == 0x00DC)  // Ü
-      replaced.push_back('V');
     else
       replaced += CpToUtf8(cp);
     if (i == old)
       break;
   }
 
-  std::string out;
+  std::string letters;
+  char tone = 0;
+  bool bad = false;
   i = 0;
-  while (i < replaced.size()) {
+  while (i < replaced.size() && !bad) {
     size_t old = i;
     uint32_t cp = DecodeNext(replaced, &i);
     std::string seq;
@@ -445,16 +448,47 @@ std::string StripTone(const std::string& s) {
     while (j < seq.size()) {
       size_t old2 = j;
       uint32_t c = DecodeNext(seq, &j);
-      if (c >= 0x0300 && c <= 0x036F)
-        continue;
-      out += CpLower(c);
+      if (c >= 0x0300 && c <= 0x036F) {
+        char digit = 0;
+        if (c == 0x0304)
+          digit = '1';
+        else if (c == 0x0301)
+          digit = '2';
+        else if (c == 0x030C)
+          digit = '3';
+        else if (c == 0x0300)
+          digit = '4';
+        else {
+          bad = true;
+          break;
+        }
+        if (tone != 0) {
+          bad = true;
+          break;
+        }
+        tone = digit;
+      } else {
+        if (c >= 'A' && c <= 'Z')
+          c += 32;
+        if (c < 'a' || c > 'z') {
+          bad = true;
+          break;
+        }
+        letters.push_back(static_cast<char>(c));
+      }
       if (j == old2)
         break;
     }
     if (i == old)
       break;
   }
-  return out;
+  if (bad || letters.empty())
+    return std::string();
+  if (tone == 0)
+    tone = '5';
+  std::string out = letters;
+  out.push_back(tone);
+  return IsTonedPinyin(out) ? out : std::string();
 }
 
 class Builder {
@@ -606,13 +640,15 @@ bool LoadPinyinTable(const fs::path& path,
     if (line.empty() || line[0] == '#')
       continue;
     auto parts = Split(line, '\t');
-    if (parts.size() < 3 || !IsSingleChar(parts[0]))
+    if (parts.size() < 4 || !IsSingleChar(parts[0]))
       continue;
     PinyinEntry e;
     if (!parts[1].empty())
       e.tone = Split(parts[1], ',');
     if (!parts[2].empty())
-      e.normal = Split(parts[2], ',');
+      e.numbered = Split(parts[2], ',');
+    if (!parts[3].empty())
+      e.normal = Split(parts[3], ',');
     (*out)[parts[0]] = std::move(e);
   }
   return !out->empty();
@@ -810,8 +846,8 @@ std::set<std::string> Builder::CharReadings(const std::string& ch,
   std::set<std::string> readings;
   auto it = pinyin_.find(ch);
   if (it != pinyin_.end()) {
-    for (const auto& py : it->second.normal) {
-      if (!py.empty())
+    for (const auto& py : it->second.numbered) {
+      if (IsTonedPinyin(py))
         readings.insert(py);
     }
   }
@@ -820,8 +856,8 @@ std::set<std::string> Builder::CharReadings(const std::string& ch,
     if (rec != meta_by_cp_.end()) {
       const auto& py_display = meta_records_[rec->second].py;
       if (!py_display.empty()) {
-        std::string py = StripTone(py_display);
-        if (IsAlphaPinyin(py))
+        std::string py = NumberedTone(py_display);
+        if (IsTonedPinyin(py))
           readings.insert(py);
       }
     }
@@ -831,8 +867,8 @@ std::set<std::string> Builder::CharReadings(const std::string& ch,
     if (!canon.empty() && canon != ch) {
       auto cit = pinyin_.find(canon);
       if (cit != pinyin_.end()) {
-        for (const auto& py : cit->second.normal) {
-          if (!py.empty())
+        for (const auto& py : cit->second.numbered) {
+          if (IsTonedPinyin(py))
             readings.insert(py);
         }
       }
@@ -1234,10 +1270,12 @@ void Builder::BuildPinyinToComps() {
       continue;
     }
     auto entry = pinyin_.find(comp);
-    if (entry == pinyin_.end() || entry->second.normal.empty())
+    if (entry == pinyin_.end())
       continue;
-    // pinyin_readings.txt 的 normal 列已按 Python str.isalpha() 过滤。
-    pinyin_to_comps_[entry->second.normal[0]].insert(comp);
+    for (const auto& py : entry->second.numbered) {
+      if (IsTonedPinyin(py))
+        pinyin_to_comps_[py].insert(comp);
+    }
   }
   for (const auto& kv : tables::RadicalPinyin()) {
     for (const auto& py : kv.second)
@@ -1374,7 +1412,8 @@ void Builder::BuildDenseSpace() {
 }
 
 void Builder::BuildPinyinToChars() {
-  // Collect unsorted sets; sorting is finalized in WriteBinary once leaf_df and post_df are computed.
+  // Collect unsorted sets; sorting is finalized in WriteBinary once leaf_df and
+  // post_df are computed.
   std::map<std::string, std::set<uint32_t>> pend;
   for (uint32_t i = 0; i < chars_.size(); ++i) {
     std::string ch = CpToUtf8(chars_[i]);
@@ -1871,7 +1910,10 @@ bool Builder::WriteBinary() {
         id_set.insert(c2->second);
     }
     std::vector<uint16_t> ids(id_set.begin(), id_set.end());
-    auto order = tables::RadicalPreferredOrder().find(py);
+    std::string base_py = py;
+    if (!base_py.empty() && base_py.back() >= '1' && base_py.back() <= '5')
+      base_py.pop_back();
+    auto order = tables::RadicalPreferredOrder().find(base_py);
     auto sort_key = [&](uint16_t id) {
       const std::string& c = tokens_[id];
       if (order != tables::RadicalPreferredOrder().end()) {
@@ -1882,7 +1924,10 @@ bool Builder::WriteBinary() {
               static_cast<int>(0), static_cast<uint32_t>(0));
         }
       }
-      int tier = (IsBasicRadical(c) || IsStrokeChar(c)) ? 1 : 2;
+      int tier = (IsBasicRadical(c) || IsStrokeChar(c) ||
+                  tables::StrokeData().count(c))
+                     ? 1
+                     : 2;
       uint32_t cp = IsSingleChar(c) ? FirstCp(c) : 0;
       Weight w = cp ? CalculateWeight(c, weights_) : 0;
       int blk = cp ? static_cast<int>(BlockId(cp)) : 16;
@@ -2024,7 +2069,8 @@ bool Builder::WriteBinary() {
       AppendU32(&py_char_blob_, id);
   }
 
-  // PY_POST (IDS5)：基于 PY 部件读音表的音节级倒排位图/数组，含跨字重数 1..4。
+  // PY_POST (IDS5 v6)：基于 PY
+  // 部件读音表的音节级倒排位图/数组，含跨字重数 1..4。
   const uint32_t num_py = static_cast<uint32_t>(pinyin_to_comps_.size());
   std::vector<std::vector<uint16_t>> py_tok_lists(num_py);
   std::vector<std::vector<uint16_t>> self_pys_by_tok(nt);
@@ -2269,17 +2315,28 @@ bool Builder::WriteBinary() {
     const std::vector<uint8_t>* data;
   };
   const std::vector<Section> sections = {
-      {3, &chars_blob_},        {1, &cp2id_},
-      {12, &kl},                {13, &key_rec_},
-      {10, &tokens_blob_},      {17, &tok_canon_},
-      {18, &atomic_set_},       {11, &py_blob_},
-      {20, &py_char_blob_},     {24, &py_post_rec_blob_},
-      {25, &py_post_data_blob_}, {6, &leaves_},
-      {7, &atoms_},             {19, &leaf_struct_},
-      {21, &leaf_idx_},         {22, &alt_off_blob_},
-      {23, &alt_blob_},         {14, &post_},
-      {4, &cold_idx_},          {9, &cold_},
-      {15, &var_off_blob_},     {16, &var_blob_},
+      {3, &chars_blob_},
+      {1, &cp2id_},
+      {12, &kl},
+      {13, &key_rec_},
+      {10, &tokens_blob_},
+      {17, &tok_canon_},
+      {18, &atomic_set_},
+      {11, &py_blob_},
+      {20, &py_char_blob_},
+      {24, &py_post_rec_blob_},
+      {25, &py_post_data_blob_},
+      {6, &leaves_},
+      {7, &atoms_},
+      {19, &leaf_struct_},
+      {21, &leaf_idx_},
+      {22, &alt_off_blob_},
+      {23, &alt_blob_},
+      {14, &post_},
+      {4, &cold_idx_},
+      {9, &cold_},
+      {15, &var_off_blob_},
+      {16, &var_blob_},
       {2, &id2cp_},
   };
 
@@ -2357,7 +2414,7 @@ bool IsCurrentIdsDataFile(const fs::path& path) {
     return false;
   if (std::memcmp(buf, "IDS5", 4) != 0)
     return false;
-  return buf[4] == 5 && buf[5] == 0;
+  return buf[4] == 6 && buf[5] == 0;
 }
 
 IdsDataBuildResult BuildIdsData(const IdsDataBuildOptions& options) {

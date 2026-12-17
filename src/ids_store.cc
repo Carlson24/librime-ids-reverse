@@ -1,5 +1,5 @@
 //
-// ids_store.cc — IDS4 单文件数据加载与寻址（mmap 惰性映射）。
+// ids_store.cc — IDS5 v6 单文件数据加载与寻址（mmap 惰性映射）。
 //
 #include "ids_store.h"
 
@@ -34,31 +34,31 @@ const rime::hash_map<std::string, std::string>& CanonMap() {
       {"肉", "肉"}, {"⺝", "肉"}, {"艹", "⺾"}, {"艸", "⺾"}, {"⺾", "⺾"},
       {"⻀", "⺾"}, {"草", "⺾"}, {"礻", "⺬"}, {"示", "⺬"}, {"⺬", "⺬"},
       {"衤", "⺭"}, {"衣", "⺭"}, {"⺭", "⺭"}, {"𧘇", "⺭"}, {"釒", "⻐"},
-      {"金", "⻐"}, {"钅", "⻐"}, {"⻐", "⻐"}, {"飠", "⻠"},
-      {"食", "⻠"}, {"饣", "⻠"}, {"⻠", "⻠"}, {"⻡", "⻠"}, {"𩙿", "⻠"},
-      {"糹", "⺰"}, {"糸", "⺰"}, {"纟", "⺰"}, {"⺰", "⺰"}, {"⺱", "⺰"}, {"丝", "⺰"},
+      {"金", "⻐"}, {"钅", "⻐"}, {"⻐", "⻐"}, {"飠", "⻠"}, {"食", "⻠"},
+      {"饣", "⻠"}, {"⻠", "⻠"}, {"⻡", "⻠"}, {"𩙿", "⻠"}, {"糹", "⺰"},
+      {"糸", "⺰"}, {"纟", "⺰"}, {"⺰", "⺰"}, {"⺱", "⺰"}, {"丝", "⺰"},
       {"犭", "⺲"}, {"犬", "⺲"}, {"⺲", "⺲"}, {"辶", "⻌"}, {"辵", "⻌"},
       {"⻌", "⻌"}, {"⻍", "⻌"}, {"阝", "⻖"}, {"阜", "⻖"}, {"邑", "⻖"},
-      {"⻖", "⻖"}, {"⻏", "⻖"}, {"雨", "雨"}, {"⻗", "雨"}, {"王", "⺩"}, {"⺩", "⺩"}, {"𤣩", "⺩"},
-      {"玉", "⺩"}, {"⺆", "冂"}, {"冂", "冂"}, {"攵", "⺙"}, {"攴", "⺙"},
-      {"⺙", "⺙"}, {"耂", "⺹"}, {"老", "⺹"}, {"⺹", "⺹"}, {"足", "⻊"},
-      {"⻊", "⻊"}, {"𧾷", "⻊"}, {"四", "⺫"}, {"罒", "⺫"}, {"网", "⺫"},
-      {"⺫", "⺫"}, {"竹", "⺮"}, {"⺮", "⺮"}, {"𥫗", "⺮"}, {"刀", "⺉"},
-      {"刂", "⺉"}, {"⺈", "⺉"}, {"⺉", "⺉"}, {"羊", "⺶"}, {"⺶", "⺶"},
-      {"⺷", "⺶"}, {"𦍌", "⺶"}, {"言", "讠"}, {"讠", "讠"}, {"訁", "讠"},
-      {"号", "号"}, {"號", "号"}, {"牛", "牜"}, {"牜", "牜"}, {"⺧", "牜"},
-      {"龍", "龙"}, {"龙", "龙"}, {"馬", "马"}, {"马", "马"}, {"鳥", "鸟"},
-      {"鸟", "鸟"}, {"魚", "鱼"}, {"鱼", "鱼"}, {"車", "车"}, {"车", "车"},
-      {"門", "门"}, {"门", "门"}, {"見", "见"}, {"见", "见"}, {"貝", "贝"},
-      {"贝", "贝"}, {"頁", "页"}, {"页", "页"}, {"風", "风"}, {"风", "风"},
-      {"飛", "飞"}, {"飞", "飞"}, {"黽", "黾"}, {"黾", "黾"}, {"齊", "齐"},
-      {"齊", "齐"}, {"齐", "齐"}, {"齒", "齿"}, {"齿", "齿"}, {"長", "长"}, {"⻑", "长"}, {"长", "长"},
-      {"亦", "亦"}, {"𰁜", "亦"},
-      {"撇", "㇒"}, {"丿", "㇒"}, {"㇒", "㇒"}, {"横", "㇐"}, {"一", "㇐"},
-      {"㇐", "㇐"}, {"竖", "㇑"}, {"丨", "㇑"}, {"㇑", "㇑"}, {"点", "㇔"},
-      {"丶", "㇔"}, {"㇔", "㇔"}, {"捺", "㇏"}, {"乀", "㇏"}, {"乁", "㇏"},
-      {"㇏", "㇏"}, {"提", "㇀"}, {"㇀", "㇀"}, {"折", "乛"}, {"乛", "乛"},
-      {"钩", "亅"}, {"鉤", "亅"}, {"亅", "亅"},
+      {"⻖", "⻖"}, {"⻏", "⻖"}, {"雨", "雨"}, {"⻗", "雨"}, {"王", "⺩"},
+      {"⺩", "⺩"}, {"𤣩", "⺩"}, {"玉", "⺩"}, {"⺆", "冂"}, {"冂", "冂"},
+      {"攵", "⺙"}, {"攴", "⺙"}, {"⺙", "⺙"}, {"耂", "⺹"}, {"老", "⺹"},
+      {"⺹", "⺹"}, {"足", "⻊"}, {"⻊", "⻊"}, {"𧾷", "⻊"}, {"四", "⺫"},
+      {"罒", "⺫"}, {"网", "⺫"}, {"⺫", "⺫"}, {"竹", "⺮"}, {"⺮", "⺮"},
+      {"𥫗", "⺮"}, {"刀", "⺉"}, {"刂", "⺉"}, {"⺈", "⺉"}, {"⺉", "⺉"},
+      {"羊", "⺶"}, {"⺶", "⺶"}, {"⺷", "⺶"}, {"𦍌", "⺶"}, {"言", "讠"},
+      {"讠", "讠"}, {"訁", "讠"}, {"号", "号"}, {"號", "号"}, {"牛", "牜"},
+      {"牜", "牜"}, {"⺧", "牜"}, {"龍", "龙"}, {"龙", "龙"}, {"馬", "马"},
+      {"马", "马"}, {"鳥", "鸟"}, {"鸟", "鸟"}, {"魚", "鱼"}, {"鱼", "鱼"},
+      {"車", "车"}, {"车", "车"}, {"門", "门"}, {"门", "门"}, {"見", "见"},
+      {"见", "见"}, {"貝", "贝"}, {"贝", "贝"}, {"頁", "页"}, {"页", "页"},
+      {"風", "风"}, {"风", "风"}, {"飛", "飞"}, {"飞", "飞"}, {"黽", "黾"},
+      {"黾", "黾"}, {"齊", "齐"}, {"齊", "齐"}, {"齐", "齐"}, {"齒", "齿"},
+      {"齿", "齿"}, {"長", "长"}, {"⻑", "长"}, {"长", "长"}, {"亦", "亦"},
+      {"𰁜", "亦"}, {"撇", "㇒"}, {"丿", "㇒"}, {"㇒", "㇒"}, {"横", "㇐"},
+      {"一", "㇐"}, {"㇐", "㇐"}, {"竖", "㇑"}, {"丨", "㇑"}, {"㇑", "㇑"},
+      {"点", "㇔"}, {"丶", "㇔"}, {"㇔", "㇔"}, {"捺", "㇏"}, {"乀", "㇏"},
+      {"乁", "㇏"}, {"㇏", "㇏"}, {"提", "㇀"}, {"㇀", "㇀"}, {"折", "乛"},
+      {"乛", "乛"}, {"钩", "亅"}, {"鉤", "亅"}, {"亅", "亅"},
   };
   return kMap;
 }
@@ -142,6 +142,16 @@ std::string ToLowerAscii(const std::string& s) {
   return r;
 }
 
+bool IsTonedPinyinKey(const std::string& s) {
+  if (s.size() < 2)
+    return false;
+  for (size_t i = 0; i + 1 < s.size(); ++i) {
+    if (s[i] < 'a' || s[i] > 'z')
+      return false;
+  }
+  return s.back() >= '1' && s.back() <= '5';
+}
+
 void Trim(std::string* s) {
   size_t b = 0, e = s->size();
   while (b < e && (s->at(b) == ' ' || s->at(b) == '\t' || s->at(b) == '\r'))
@@ -165,10 +175,8 @@ bool IdsStore::Parse() {
   if (size_ < 32)
     return false;
   uint16_t ver = Rd16(base_ + 4);
-  if (std::memcmp(base_, "IDS5", 4) == 0 && ver == 5) {
-    version_ = 5;
-  } else if (std::memcmp(base_, "IDS4", 4) == 0 && ver == 4) {
-    version_ = 4;
+  if (std::memcmp(base_, "IDS5", 4) == 0 && ver == 6) {
+    version_ = 6;
   } else {
     return false;
   }
@@ -404,7 +412,7 @@ bool IdsStore::Parse() {
     }
   }
 
-  // PY_POST（IDS5 可选快速部件拼音倒排索引）
+  // PY_POST（IDS5 v6 可选快速部件拼音倒排索引）
   if (py_post_rec_sec && py_post_data_sec && py_post_rec_len >= 4) {
     uint16_t npy = Rd16(py_post_rec_sec);
     uint64_t lookup_bytes = static_cast<uint64_t>(npy + 1) * 4;
@@ -540,12 +548,11 @@ std::shared_ptr<const std::vector<uint64_t>> IdsStore::GetAllowedWords(
   return out;
 }
 
-void IdsStore::LookupSortedLeafStructure(
-    const uint16_t* want,
-    size_t want_n,
-    std::vector<uint32_t>* out,
-    std::vector<uint16_t>* got_buf,
-    std::vector<uint32_t>* alt_out) const {
+void IdsStore::LookupSortedLeafStructure(const uint16_t* want,
+                                         size_t want_n,
+                                         std::vector<uint32_t>* out,
+                                         std::vector<uint16_t>* got_buf,
+                                         std::vector<uint32_t>* alt_out) const {
   if (want_n == 0 || !leaf_struct_ || leaf_struct_count_ == 0 || !out)
     return;
   uint32_t hash = LeafStructHash(want, want_n);
@@ -625,10 +632,9 @@ std::vector<uint32_t> IdsStore::LookupLeafStructure(
   return out;
 }
 
-void IdsStore::LookupLeafStructureSplit(
-    const std::vector<uint16_t>& tokens,
-    std::vector<uint32_t>* primary_out,
-    std::vector<uint32_t>* alt_out) const {
+void IdsStore::LookupLeafStructureSplit(const std::vector<uint16_t>& tokens,
+                                        std::vector<uint32_t>* primary_out,
+                                        std::vector<uint32_t>* alt_out) const {
   if (!primary_out || tokens.empty() || !leaf_struct_ ||
       leaf_struct_count_ == 0)
     return;
@@ -686,9 +692,9 @@ bool IdsStore::Load(const fs::path& data_path, const fs::path& custom_path) {
   }
   file->data = static_cast<const uint8_t*>(file->addr);
 #else
-  file->file = ::CreateFileW(data_path.c_str(), GENERIC_READ, FILE_SHARE_READ,
-                             nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
-                             nullptr);
+  file->file =
+      ::CreateFileW(data_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (file->file == INVALID_HANDLE_VALUE)
     return false;
   LARGE_INTEGER li{};
@@ -775,6 +781,11 @@ void IdsStore::ApplyCustomRules(const fs::path& path) {
     } else if (tokens.size() == 1 && !tokens[0].empty() &&
                tokens[0][0] == '-') {
       std::string del_py = ToLowerAscii(tokens[0].substr(1));
+      if (!IsTonedPinyinKey(del_py)) {
+        LOG(WARNING) << "ids_reverse: custom pinyin must use tone digit 1-5: "
+                     << tokens[0];
+        continue;
+      }
       py_map_.erase(del_py);
       valid_pinyins_.erase(del_py);
       py_post_ranges_.erase(del_py);
@@ -794,6 +805,12 @@ void IdsStore::ApplyCustomRules(const fs::path& path) {
         for (size_t k = 1; k < tokens.size(); ++k) {
           if (!tokens[k].empty() && tokens[k][0] == '-') {
             std::string del_py = ToLowerAscii(tokens[k].substr(1));
+            if (!IsTonedPinyinKey(del_py)) {
+              LOG(WARNING) << "ids_reverse: custom pinyin must use tone digit "
+                              "1-5: "
+                           << tokens[k];
+              continue;
+            }
             py_post_ranges_.erase(del_py);
             auto it = py_map_.find(del_py);
             if (it != py_map_.end()) {
@@ -811,16 +828,25 @@ void IdsStore::ApplyCustomRules(const fs::path& path) {
           std::string py =
               (tokens[k][0] == '=') ? tokens[k].substr(1) : tokens[k];
           py = ToLowerAscii(py);
-          if (py.empty())
+          if (!IsTonedPinyinKey(py)) {
+            if (!py.empty())
+              LOG(WARNING) << "ids_reverse: custom pinyin must use tone digit "
+                              "1-5: "
+                           << py;
             continue;
+          }
           add_token_pair(&py_map_[py], comp);
           valid_pinyins_.insert(py);
         }
       } else {
         for (size_t k = 1; k < tokens.size(); ++k) {
           std::string py = ToLowerAscii(tokens[k]);
-          if (py.empty())
+          if (!IsTonedPinyinKey(py)) {
+            LOG(WARNING) << "ids_reverse: custom pinyin must use tone digit "
+                            "1-5: "
+                         << tokens[k];
             continue;
+          }
           py_post_ranges_.erase(py);
           add_token_pair(&py_map_[py], comp);
           valid_pinyins_.insert(py);

@@ -1,10 +1,10 @@
 # AGENTS.md — rime-ids-reverse
 
 Librime plugin providing **IDS component search** (部件检字). It answers
-queries such as `Ikouhao`, `O木木`, and `O森木-氵+` from a single
+queries such as `Ikou3hao4`, `O木木`, and `O森木-氵+` from a single
 memory-mapped `ids_data.bin` file.
 
-I mode (部首拼音检字) accepts only ASCII code strings (`Ikouhao`); O mode
+I mode (部首拼音检字) accepts only ASCII tone-numbered code strings (`Ikou3hao4`); O mode
 accepts component characters and postfix algebra.
 
 There are two interchangeable implementations of the same behavior:
@@ -22,29 +22,29 @@ Chinese; preserve that.
 | `src/ids_reverse_module.cc` | `RIME_REGISTER_MODULE(ids_reverse)`; registers the four components, the deploy task, and (when available) the deploy hook provider. |
 | `src/ids_reverse_deploy_hook.h` | SFINAE detection of `RimeApi::add_deploy_task_provider` / `schedule_task`; keeps the plugin compilable on librime without deploy hooks. |
 | `src/ids_reverse_deploy_task.{h,cc}` | Maintenance deploy task: resolve sources, stamp/hash, atomic write, build `ids_data.bin`. |
-| `src/ids_reverse_data_builder.{h,cc}` | C++ port of `tools/generate_data_v4.py`; builds IDS4 v4 from raw sources. Must stay byte-identical to Python. |
+| `src/ids_reverse_data_builder.{h,cc}` | C++ port of `tools/generate_data_v6.py`; builds IDS5 v6 from raw sources. Must stay byte-identical to Python. |
 | `src/ids_reverse_data_tables.h` | Generated C++ tables (equivalence groups, radical pinyin, strokes, preferred order, NFKD tone map). Regenerate with `tools/gen_cpp_tables.py`. |
 | `src/ids_reverse_config.{h,cc}` | Shared config loading/defaults, `ids_reverse` namespace, hybrid state property, lazy `IdsStore` loading. |
-| `src/ids_store.{h,cc}` | IDS4 data layer: mmap, dense ids, section parsing, tokens, postings, canon/block tables. |
+| `src/ids_store.{h,cc}` | IDS5 v6 data layer: mmap, dense ids, section parsing, tokens, postings, canon/block tables. |
 | `src/ids_text.{h,cc}` | UTF-8/IDS helpers, `FormatIds`, block names, candidate comments. |
 | `src/ids_reverse_composer.{h,cc}` | `IdsReverseProcessor`, `IdsReverseSegmentor`, `IdsReverseFilter`; all key handling. |
-| `src/ids_reverse_input.{h,cc}` | `InputCodec`: apply `ids_reverse/algebra` to the toneless pinyin syllabary, segment input codes, exact/prefix lookup. |
+| `src/ids_reverse_input.{h,cc}` | `InputCodec`: apply `ids_reverse/algebra` to the tone-numbered pinyin syllabary, segment input codes, exact/prefix lookup. |
 | `src/ids_reverse_translator.{h,cc}` | Translator, I-mode code search, O-mode candidate construction. |
 | `src/ids_reverse_search.{h,cc}` | I-mode `SearchComponents`, O-mode `SearchHybrid` (RPN add/subtract/exclude algebra). |
 | `ids_reverse.lua` | Thin Lua entrypoint & submodule loader; exports `processor`/`segmentor`/`translator`/`filter` and `_internal` for tests. |
 | `ids_reverse/text.lua` | UTF-8 codec, `CANON_MAP` normalization, block/IDS labels, `build_comment`, `ids_of_text`. |
-| `ids_reverse/store.lua` | IDS4 v4 paged reader, section caches, postings/variants lookup, `ids_custom.txt` rules. |
+| `ids_reverse/store.lua` | IDS5 v6 paged reader, section caches, postings/variants lookup, `ids_custom.txt` rules. |
 | `ids_reverse/regex.lua` | Minimal Boost.Regex subset & spelling-algebra rule compiler with fast paths. |
 | `ids_reverse/codec.lua` | `Codec` projection, prefix lookup, and DP syllable segmentation cache. |
 | `ids_reverse/search.lua` | Component decomposition, postings intersection, RPN algebra, I/O-mode ranking. |
 | `ids_reverse/config.lua` | Schema config parsing, mode flags, and O-mode context state helpers. |
 | `ids_reverse/components.lua` | Rime `processor`, `segmentor`, `translator`, and `filter` implementations. |
 | `data/` | Python/Lua generator, raw input tables, generated derived tables, ignored outputs. |
-| `data/pinyin_readings.txt` | pypinyin 0.55.0 derived tone/normal readings used by the C++ builder. |
+| `data/pinyin_readings.txt` | pypinyin 0.55.0 derived tone display / tone-numbered / normal readings used by the C++ builder. |
 | `data/nfkd_compat.txt` | 1:1 NFKD compatibility mappings used by the C++ builder. |
-| `tools/generate_data_v4.py` | Python IDS4 generator; reads and writes `data/`. |
+| `tools/generate_data_v6.py` | Python IDS5 v6 generator; reads and writes `data/`. |
 | `tools/export_pinyin.py` / `tools/export_nfkd.py` / `tools/gen_cpp_tables.py` | Regenerate the committed tables; not used at deploy time. |
-| `tools/dump_ids_v4.py` | Inspect and dump `ids_data.bin`. |
+| `tools/dump_ids_v6.py` | Inspect and dump `ids_data.bin`. |
 | `tools/ids_data_gen.cc` | Optional CLI for parity tests and manual generation (`IDS_REVERSE_BUILD_DATA_TOOL=ON`). |
 | `.github/workflows/build-ids-data.yml` | Manual data generation, verification, source zip packaging, artifact upload, and Release publishing. |
 | `examples/` | Standalone schema and patch templates, plus an `ids_custom.txt` example. |
@@ -92,7 +92,7 @@ cmake --build build --target rime-ids-reverse -j
   registration is skipped at compile time and/or runtime; the plugin still
   loads and uses a manually supplied `ids_data.bin`.
 - The builder is intentionally byte-for-byte compatible with
-  `tools/generate_data_v4.py`; run `tests/compare_data_builder.sh` after
+  `tools/generate_data_v6.py`; run `tests/compare_data_builder.sh` after
   changing either side.
 
 ## Lua deployment
@@ -141,27 +141,30 @@ Inspect the binary data with:
 
 ```sh
 cd plugins/ids-reverse
-python3 tools/dump_ids_v4.py data/ids_data.bin
+python3 tools/dump_ids_v6.py data/ids_data.bin
 ```
 
-## Data generation (IDS4)
+## Data generation (IDS5 v6)
 
 ```sh
 cd plugins/ids-reverse
-python3 tools/generate_data_v4.py    # requires pypinyin
+python3 tools/generate_data_v6.py    # requires pypinyin
 ```
 
 It reads its inputs from `data/` and writes `data/ids_index.txt`,
-`data/ids_meta.txt`, and `data/ids_data.bin` (~15.7 MB). Set
+`data/ids_meta.txt`, and `data/ids_data.bin` (~21.7 MB). Set
 `IDS_REVERSE_DATA_DIR` to use another directory. Inputs are `IDS_raw.TXT`,
 `ids_zitools.txt`, `ids_lv1.txt`, `EquivalentUnifiedIdeograph.txt`,
 `excel_sheet2_pinyin.json`, `ids_variants.txt`, and optionally
 `wanxiang_charset.dict.yaml`. These outputs are git-ignored.
 
-- The only supported format is **IDS4 v4** (`IDS4` magic, version 4).
-  `PY_CHAR` (section 20) is required; v3/v2/v1 and IDS3 files must be regenerated.
-- `PY_CHAR` maps every toneless pinyin (including `pypinyin` heteronyms) to all
-  character ids, sorted by frequency. Exact single-syllable candidates are not
+- The only supported format is **IDS5 v6** (`IDS5` magic, version 6).
+  `PY_CHAR` (section 20) is required; IDS5 v5, IDS4 v4 and older files must be regenerated.
+- All pinyin index keys are tone-numbered: lowercase ASCII pinyin with a trailing
+  tone digit `1–5` (neutral tone = `5`, `ü` written as `v`), e.g. `mu4`, `lv4`,
+  `de5`. `PY`, `PY_CHAR` and `PY_POST` share the same key format.
+- `PY_CHAR` maps every tone-numbered pinyin (including `pypinyin` heteronyms) to
+  all character ids, sorted by frequency. Exact single-syllable candidates are not
   capped; prefix matches keep the caller's limit.
 - The generator emits text intermediates and the binary; do not hand-edit any
   of them.
@@ -172,7 +175,8 @@ It reads its inputs from `data/` and writes `data/ids_index.txt`,
   (`⿿`, rotation) is a unary operator, not a component.
 - `ids_custom.txt` is optional runtime customization, not generator input. It
   supports `#` comments, `-block`/`-区` to disable blocks, `-pinyin` to delete
-  a reading, `部件 拼音...` to add mappings, and `=` to replace mappings.
+  a reading, `部件 拼音...` to add mappings, and `=` to replace mappings. Pinyin
+  entries must use tone-numbered form (`^[a-z]+[1-5]$`, e.g. `木 mu4`).
 
 ## Architecture
 
@@ -193,14 +197,15 @@ If both prefixes are equal, search mode wins. Top-level `prefix`/`tag`/`tips`
 are no longer read.
 
 - Input encoding: `algebra` is a list of Rime spelling-algebra rules. Empty
-  means identity/full pinyin. Rules are applied to the toneless syllable set to
-  produce `code -> pinyin`, exactly like `DictCompiler::BuildPrism`.
+  means identity/tone-numbered full pinyin (e.g. `mu4`, `kou3hao4`). Rules are
+  applied to the tone-numbered syllable set to produce `code -> pinyin`, exactly
+  like `DictCompiler::BuildPrism`.
 
 Config defaults and normalization live in `ReverseConfig` and
 `LoadReverseConfig`; mirror them in the Lua `load_config` defaults.
 
 Load the store lazily through `EnsureIdsStoreLoaded` / `EnsureLoaded`; never
-load ~16 MB of data in a component constructor.
+load ~22 MB of data in a component constructor.
 
 ### Input encoding (`InputCodec`)
 
@@ -239,20 +244,20 @@ supported in I mode. Leaves are standard pinyin syllables produced by
 incomplete ASCII code via `DecodePrefix` into all matching component tokens.
 
 With `pinyin_terms=true`, a single complete syllable also gets its `PY` component
-tokens (`木/目/母` for `mu`) moved ahead of the broad postings. Multi-syllable
+tokens (`木/目` for `mu4`, `母` for `mu3` etc.) moved ahead of the broad postings. Multi-syllable
 queries expand each syllable through `PY`, build the cartesian product, and look
 it up in `LEAF_STRUCT`; candidates whose top-level IDS order matches the query
 order (`丁+口` → `可`) get `BoostExactOrderScore`, ahead of multiset-only matches
 (`口+丁` → `叮`). Exact-structure enumeration caps at 4096 combinations and
 deduplicates identical multisets before lookup. Repeated syllables keep the
-count-based behavior (`Imumumu` → `森`).
+count-based behavior (`Imu4mu4mu4` → `森`).
 
 Ranking for I mode uses `RankHybridPinyin`: each syllable is expanded to `PY`
 component alternatives (with `DecodePrefix` fallback), and every candidate is
 scored against both its canonical top-level `LEAVES` and atomic `ATOMS`
 representations; the higher score wins. This handles deep repeated components
-(`Ihuohuohuohuo` → `燚`, atoms four fires) as well as top-level pairs
-(`Ibibi` → `比`, `匕+匕`). Ranking then falls back to literal original-glyph hits,
+(`Ihuo3huo3huo3huo3` → `燚`, atoms four fires) as well as top-level pairs
+(`Ibi3bi3` → `比`, `匕+匕`). Ranking then falls back to literal original-glyph hits,
 structural score, frequency, then candidate index. O mode keeps `RankHybrid`
 unchanged.
 
@@ -266,7 +271,7 @@ text; `SaveHybridState` writes it back.
 There is **no direct Chinese-character input** in O mode: Chinese characters
 enter the composition only when a candidate from the normal translator is
 selected. A selected component replaces its pinyin code in the input and is
-stored as both `component` and `code` (so the preedit shows `Oshao` → `O少`).
+stored as both `component` and `code` (so the preedit shows `Oshao4` → `O少`).
 Components picked as a multi-character candidate are stored as one layer;
 Backspace first shortens that layer by one UTF-8 character, then removes the
 whole layer (code plus its following quote) once it is a single character.
@@ -313,7 +318,7 @@ Variants use the properties `ids_reverse_variants` (base character) and
 
 ### Data layer
 
-`IdsStore` is a process-wide singleton with an mmap-backed IDS4 image:
+`IdsStore` is a process-wide singleton with an mmap-backed IDS5 v6 image:
 
 - Dense character ids `0..N-1`; `CP2ID` / `ID2CP` translation.
 - 16-byte hot record per character: frequency, char token, depth, block, and
@@ -322,8 +327,8 @@ Variants use the properties `ids_reverse_variants` (base character) and
 - Inverted index addressed by token id and multiplicity via `KEY_LOOKUP` /
   `KEY_REC`; `POST` holds a ranked `head` plus the full posting (sorted array,
   or bitmap above the `4 * cnt == bitmap size` break-even point).
-- `PY` / `TOKENS`: pinyin-to-component and component token tables.
-- `PY_CHAR` (section 20, required): toneless pinyin -> all character ids,
+- `PY` / `TOKENS`: tone-numbered pinyin-to-component and component token tables.
+- `PY_CHAR` (section 20, required): tone-numbered pinyin -> all character ids,
   including heteronyms, sorted by frequency. Retained in the data format but no
   longer used by O-mode runtime component candidates; those come from the normal
   translator.
@@ -335,8 +340,8 @@ Variants use the properties `ids_reverse_variants` (base character) and
   collisions.
 
 Section ids 1–20 are declared in `ids_store.h` (`kSec*`), mirrored by `SEC_*`
-in `ids_reverse/store.lua`, and written by `tools/generate_data_v4.py`. Section 5
-(ALTS) and 8 (COMPSET) are reserved and absent from v4 files. Any storage
+in `ids_reverse/store.lua`, and written by `tools/generate_data_v6.py`. Section 5
+(ALTS) and 8 (COMPSET) are reserved and absent from v6 files. Any storage
 change must update all three and regenerate the binary.
 
 `LEAF_STRUCT` (section 19) is the canonical top-level leaf multiset index. It
@@ -365,23 +370,32 @@ one changed. Applies to:
 
 - The section enum values are part of the on-disk format.
 - Canonical component tables are duplicated in `src/ids_store.cc` (`CanonMap`),
-  `tools/generate_data_v4.py` (`EQUIV_GROUPS`), and `ids_reverse/text.lua`
+  `tools/generate_data_v6.py` (`EQUIV_GROUPS`), and `ids_reverse/text.lua`
   (`CANON_MAP`). Update them together.
 - Block names/aliases appear in `src/ids_store.cc` (`BlockAliasMap`),
   `src/ids_text.cc` and `src/ids_reverse_translator.cc` (`kBlockNames`),
   `ids_reverse/text.lua` (`BLOCK_NAMES`, `BLOCK_ALIAS_MAP`), and
-  `tools/dump_ids_v4.py`.
+  `tools/dump_ids_v6.py`.
 - Property and tag strings are duplicated as `k*` constants in C++ and locals in
   Lua; keep them identical.
 - `disabled_blocks` is the union of config values and rules merged from the
   custom file.
-- `valid_pinyins` is the toneless syllable set fed to `InputCodec`. Do **not**
-  insert `PY_CHAR` keys into it: PY_CHAR includes heteronym/interjection
-  readings such as `m`/`n`, which would pollute the code map.
+- `valid_pinyins` is the tone-numbered syllable set fed to `InputCodec` (keys
+  match `^[a-z]+[1-5]$`). Do **not** insert `PY_CHAR` keys into it blindly:
+  PY_CHAR includes heteronym/interjection readings such as `m2`/`ng2`, which
+  must not pollute the code map.
 - `ids_reverse/algebra` is authoritative. Without rules the code is the full
-  pinyin; with double-pinyin rules, full pinyin is **not** accepted unless a
-  `derive` rule preserves it.
-- Custom pinyin in `ids_custom.txt` must be toneless (`木 mu`, not `木 mù`).
+  tone-numbered pinyin; with double-pinyin rules, full pinyin is **not**
+  accepted unless the rules preserve it.
+- Custom pinyin in `ids_custom.txt` must be tone-numbered (`木 mu4`, not `木 mu`
+  or `木 mù`); invalid entries are rejected with a warning.
+- Discriminating ASCII pinyin codes must allow tone digits `1–5`
+  (`IsAsciiCodeOnly` / `is_ascii_code_only`); do not use letter-only checks for
+  code maps or pending-component parsing.
+- Codec/query caches must stay valid per store/custom file; the Lua codec key
+  includes the store identity, and C++ fingerprints the syllable list + algebra.
+- Display pinyin in `COLD`/candidate comments remains diacritic-style; only
+  index/code keys use trailing digits.
 - `InputCodec` caches are keyed by the algebra fingerprint; include that in
   query/segment cache keys when adding new caches.
 - Relative data/custom paths resolve first in the user data directory, then the
@@ -398,7 +412,7 @@ one changed. Applies to:
 | Change | Files |
 |---|---|
 | Add a config option | `src/ids_reverse_config.{h,cc}`, Lua `load_config`/`default_cfg`, `README.md`, `examples/*.yaml` |
-| Add a data section | `tools/generate_data_v4.py`, `src/ids_store.h` enum, `ids_store.cc` parse, Lua `SEC_*`/`Store.load`, `tools/dump_ids_v4.py` |
+| Add a data section | `tools/generate_data_v6.py`, `src/ids_store.h` enum, `ids_store.cc` parse, Lua `SEC_*`/`Store.load`, `tools/dump_ids_v6.py` |
 | Add or remap a key binding | `src/ids_reverse_composer.cc` (`ProcessKeyEvent`, hotkeys), Lua `processor_func`, README |
 | Change candidate output | `src/ids_reverse_translator.cc` (`Build*`, `BuildComment`), `src/ids_text.cc`, Lua `build_*`/`build_comment` |
 | Add component alias | C++ `CanonMap`, generator `EQUIV_GROUPS`, Lua `CANON_MAP` |
@@ -411,8 +425,8 @@ one changed. Applies to:
 
 - Run the Lua functional test.
 - If the binary format or data inputs changed, regenerate `ids_data.bin` and
-  verify with `dump_ids_v4.py`. IDS4 v4 requires `LEAF_STRUCT` with one record
-  per character and a non-empty `PY_CHAR` section.
+  verify with `dump_ids_v6.py`. IDS5 v6 requires `LEAF_STRUCT` with one record
+  per character and a non-empty `PY_CHAR` section, using tone-numbered pinyin keys.
 - If C++ changed, build the target and smoke-test the README scenarios in a
   frontend.
 - Do not commit `*.bin`, `ids_index.txt`, `ids_meta.txt`, or generated dump

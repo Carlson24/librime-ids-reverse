@@ -5,11 +5,13 @@ librime 插件：**部件检字（IDS 模糊搜字）翻译器**，C++ 原生实
 另提供一份模块化 **Lua** 实现（入口 `ids_reverse.lua` + `ids_reverse/` 子模块，兼容 Lua 5.4 / 5.5），功能与 C++ 版对等，
 直接复用同一份 `ids_data.bin` 和 `ids_reverse` 配置。两者二选一挂载。
 
-- **I 模式（部首拼音检字）**：`I` + 纯编码，例如 `Ikouhao`，按部首读音检索；
+- **I 模式（部首拼音检字）**：`I` + 纯编码，例如 `Ikou3hao4`，按部首读音检索；
   只接受 ASCII 编码串，不支持汉字部件输入。
+- **带调拼音**：输入编码使用带调拼音，声调用末尾 `1–5` 表示（轻声为 `5`），
+  例如 `mu4`、`kou3hao4`、`de5`；`ü` 写作 `v`。
 - **O 模式**：`O` + 拼音/自定义编码混合检字，部件候选直接复用当前方案的普通
   translator；使用逆波兰后缀表达式 `-` 减法、`+` 加法、`!` 排除，支持 IDS 结构上屏。
-- **输入编码**：两种模式共用 `ids_reverse/algebra` 中的 Rime 拼写代数（spelling algebra）规则；留空即全拼，填入规则即可支持双拼、简拼、模糊音等。
+- **输入编码**：两种模式共用 `ids_reverse/algebra` 中的 Rime 拼写代数（spelling algebra）规则；留空即带调全拼，填入规则即可支持双拼、简拼、模糊音等。
 
 > 配置使用双组键：I 模式读 `search_prefix` / `search_tag` / `search_tips`，
 > O 模式读 `hybrid_prefix` / `hybrid_tag` / `hybrid_tips`。旧版顶层的
@@ -23,12 +25,12 @@ C++ 版不需要 Lua；I 模式只依赖 `ids_data.bin`，O 模式的部件候�
 
 ---
 
-## 数据格式（IDS4 v4）
+## 数据格式（IDS5 v6）
 
 单文件 `ids_data.bin`（约 15.7MB），面向**查询延迟**设计：`mmap` 惰性映射、
 稠密字 id、整数部件匹配、预计算叶子/原子部件、整数倒排键、每键连续 postings。
 
-> IDS4 v4 必须包含 `PY_CHAR` section。旧 v3/v2/v1/IDS3 数据文件会在加载时报错，
+> IDS5 v6 必须包含 `PY_CHAR` section。旧 IDS5 v5、IDS4 v4 及更早数据文件会在加载时报错，
 > 需要重新生成 `ids_data.bin`。
 
 - **稠密 id**：103k+ 汉字映射到 `0..N-1`（`CP2ID`/`ID2CP`）。
@@ -46,8 +48,8 @@ C++ 版不需要 Lua；I 模式只依赖 `ids_data.bin`，O 模式的部件候�
   - `POST`：每个键的 `head` 与完整集合连续存放；完整集合大键用**位图**、
     其余用 id 升序 `u32`；位图阈值按 `4 * cnt` 与位图大小的平衡点取约 `N / 32`。
   - 单 term 查询直接使用字频序 `head`，不再遍历十万级完整倒排。
-- **PY/TOKENS**：拼音→token、token 词表（含码点）。
-- **PY_CHAR**：无调拼音→全部字符 id（含异读、按字频降序）。保留在数据格式中，
+- **PY/TOKENS**：带调拼音→token、token 词表（含码点）。
+- **PY_CHAR**：带调拼音→全部字符 id（含异读、按字频降序）。保留在数据格式中，
   但 O 模式运行时不再使用；部件候选由普通 translator 提供。
 - **COLD_IDX**：每字 4 字节 `cold_off`，指向 `COLD` 中的拼音/IDS 文本。
 - **VAR_OFF / VAR**：位图 + 稀疏偏移索引；只为有异体字的字保存偏移和变体记录。
@@ -55,7 +57,7 @@ C++ 版不需要 Lua；I 模式只依赖 `ids_data.bin`，O 模式的部件候�
 区间（section）采用节表，全部定长、小端、8 字节对齐，并按冷热排序：
 `CHAR → CP2ID → KEY_* → TOKENS → PY/PY_CHAR → LEAVES/ATOMS/LEAF_STRUCT →
 POST → COLD → VAR → ID2CP`。Section 5（ALTS）和 8（COMPSET）保留为
-历史编号，v4 文件不再包含。
+历史编号，v6 文件不再包含。
 
 ---
 
@@ -83,7 +85,7 @@ POST → COLD → VAR → ID2CP`。Section 5（ALTS）和 8（COMPSET）保留�
 plugins/ids-reverse/ids_reverse.lua          # 入口与子模块装配、_internal 导出
 plugins/ids-reverse/ids_reverse/
 ├── text.lua        # UTF-8 编解码、CANON_MAP 归一化、IDS/comment 格式化
-├── store.lua       # IDS4 v4 分页二进制读取与 ids_custom.txt 自定义规则
+├── store.lua       # IDS5 v6 分页二进制读取与 ids_custom.txt 自定义规则
 ├── regex.lua       # 极简 Boost.Regex 子集与拼写代数快路径编译
 ├── codec.lua       # 拼写代数编解码器 (Codec) 与音节 DP 切分
 ├── search.lua      # 部件分解、倒排求交、RPN 代数与排序
@@ -189,9 +191,9 @@ lua5.5 plugins/ids-reverse/tests/bench_ids_reverse.lua
 
 | 场景 | 冷查询 | 缓存命中 |
 |---|---:|---:|
-| I 单音节 `kou` | ~11 ms | ~0.001 ms |
-| I 双音节 `kouhao` | ~8 ms | ~0.001 ms |
-| I 三音节 `mumumu` | ~43 ms | ~0.001 ms |
+| I 单音节 `kou3` | ~11 ms | ~0.001 ms |
+| I 双音节 `kou3hao4` | ~8 ms | ~0.001 ms |
+| I 三音节 `mu4mu4mu4` | ~43 ms | ~0.001 ms |
 | I 前缀 `m` | ~17 ms | ~0.001 ms |
 | O 单部件 `木木` | ~1.6 ms | ~0.001 ms |
 | O 双部件 `木口` | ~2.7 ms | ~0.001 ms |
@@ -235,7 +237,7 @@ ids_reverse:
   data_file: build/ids_data.bin
   custom_file: ids_custom.txt
   max_results: 60
-  # 输入编码：Rime 拼写代数规则。留空或省略 = 全拼。
+  # 输入编码：Rime 拼写代数规则。留空或省略 = 带调全拼（如 mu4、kou3hao4）。
   # algebra:
   #   - xform/^zh/v/
   #   - xform/^ch/i/
@@ -268,28 +270,31 @@ ids_reverse:
 
 ```yaml
 ids_reverse:
-  # 留空 = 全拼。
+  # 留空 = 带调全拼。
   algebra:
     - xform/^zh/v/
     - xform/^ch/i/
     - xform/^sh/u/
-    - xform/iu$/q/
-    - xform/(.)ei$/$1w/
+    - xform/iu([1-5])$/q$1/
+    - xform/(.)ei([1-5])$/$1w$2/
     # ...
 ```
 
 规则方向与 Rime 一致：**标准拼音 → 输入码**。插件会把规则应用到
-`ids_data.bin` 的无调全拼音节表上，得到「输入码 → 标准拼音」映射，再进行
+`ids_data.bin` 的带调拼音音节表上，得到「输入码 → 标准带调拼音」映射，再进行
 切分和查询。因此：
 
-- 不配置 `algebra` 时，输入码就是全拼，`Ikouhao`、`Omukou` 等可直接使用。
+- 声调用末尾 `1–5` 表示（`5` 为轻声），如 `mu4`、`kou3hao4`、`de5`；`ü` 写作 `v`。
+- 不配置 `algebra` 时，输入码就是带调全拼，`Imu4`、`Ikou3hao4`、`Omu4` 等可直接使用。
+- 配置双拼/全拼规则时须自行处理末尾声调数字；如希望接受无调输入，可显式添加
+  `xform/[1-5]$//` 之类的规则。示例方案的 `speller/alphabet` 已包含 `12345`。
 - 配置双拼规则后，严格按规则解码；规则没有保留的全拼不再自动接受。
-  例如 flypy 规则下输入 `Ikzhc` 得到 `kou` + `hao`，但 `Ikouhao` 不会命中；
-  O 模式同理，`Okz` 对应 `kou`，`Okou` 不再有效。
+  例如 flypy 规则下输入 `Ikz3hc4` 得到 `kou3` + `hao4`，但 `Ikou3hao4` 不会命中；
+  O 模式同理，`Okz3` 对应 `kou3`，`Okou3` 不再有效。
 - I 模式的切分、完整编码归一和前缀码展开共用同一套 codec，因此双拼、简拼、
   模糊音规则对两种模式完全一致。
 - 简拼、模糊音等通过 `abbrev` / `fuzz` / `derive` 规则启用。
-- `ids_custom.txt` 中新增的拼音请写成无调形式（如 `木 mu`）。
+- `ids_custom.txt` 中新增的拼音必须写成带调形式（如 `木 mu4`）。
 
 ---
 
@@ -305,23 +310,23 @@ ids_reverse:
 
 ## I 模式（部首拼音检字）
 
-- `I` + 纯编码，例如 `Ikouhao`、`Imumumu`、`Ishuigong`。
-- 只接受 ASCII 编码串（字母及 `'` / `.` / `_` / `/` / 空白分隔符）；
+- `I` + 纯编码，例如 `Ikou3hao4`、`Imu4mu4mu4`、`Ishui3gong1`。
+- 只接受 ASCII 编码串（字母、声调数字 `1–5` 及 `'` / `.` / `_` / `/` / 空白分隔符）；
   **不支持** `I木口` 这类汉字部件输入，出现非 ASCII 字符时直接返回空结果。
-- 查询按**部首读音**匹配：`Ikouhao` 会被切分为 `kou` + `hao`，检索同时包含
-  「读音为 `kou` 的部件」和「读音为 `hao` 的部件」的字。
-- 单音节完整读音优先显示该读音的部件本身：`Imu` 会先列出 `木`、`目`、`母`
-  等 `mu` 类部件，再列出包含这些部件的合体字。
-- 多音节读音优先显示顶层 IDS 序列完全匹配的字：例如 `Idingkou` 按
-  `ding` + `kou` 展开，`丁 + 口` 的 `可` 排在 `口 + 丁` 的 `叮` 前面。
+- 查询按**部首读音**匹配：`Ikou3hao4` 会被切分为 `kou3` + `hao4`，检索同时包含
+  「读音为 `kou3` 的部件」和「读音为 `hao4` 的部件」的字。
+- 单音节完整读音优先显示该读音的部件本身：`Imu4` 会先列出 `木`、`目`
+  等 `mu4` 类部件，再列出包含这些部件的合体字；`Imu3` 对应 `母` 等。
+- 多音节读音优先显示顶层 IDS 序列完全匹配的字：例如 `Iding1kou3` 按
+  `ding1` + `kou3` 展开，`丁 + 口` 的 `可` 排在 `口 + 丁` 的 `叮` 前面。
 - 候选同时按顶层 IDS 和原子分解打分，深层重复部件也能精确命中：例如
-  `Ihuohuohuohuo` 首选 `燚`（`炎 + 炎`，原子为四个火），
-  `Ihuohuohuo` 首选 `焱`（三个火）。
-- 支持重复读音计数：`Imumumu` 检索包含三个 `mu` 类部件的字（首选 `森`）；
+  `Ihuo3huo3huo3huo3` 首选 `燚`（`炎 + 炎`，原子为四个火），
+  `Ihuo3huo3huo3` 首选 `焱`（三个火）。
+- 支持重复读音计数：`Imu4mu4mu4` 检索包含三个 `mu4` 类部件的字（首选 `森`）；
   重复读音不触发单音节部件优先层。
 - 支持前缀码：`Im` 展开所有读音以 `m` 开头的部件；`Ish` 同理。
-- 与 O 模式共用 `ids_reverse/algebra`：全拼下直接写 `Ikouhao`；flypy 下写
-  `Ikzhc`，而 `Ikouhao` 会被严格拒绝。
+- 与 O 模式共用 `ids_reverse/algebra`：全拼下直接写 `Ikou3hao4`；flypy 下写
+  `Ikz3hc4`，而 `Ikou3hao4` 会被严格拒绝。
 - 单独的 `I` 只显示提示候选，由 filter 清空其他翻译器的候选。
 - 使用 `search_prefix`、`search_tag`、`search_tips`。
 - 检索结果按原始字形命中、精确结构（顺序匹配优先）、结构分（顶层与原子
@@ -331,16 +336,16 @@ ids_reverse:
 
 ## O 模式
 
-- `O` + 拼音/输入码：例如全拼下的 `Omu`、`Omukou`，或配置双拼 algebra 后的 `Okz`。选中部件后，输入编码会被
-  替换为所选汉字并保留在组字区，例如 `Oshao` → 选 `少` → `O少`。
+- `O` + 带调拼音/输入码：例如全拼下的 `Omu4`、`Omu4kou3`，或配置双拼 algebra 后的 `Okz3`。选中部件后，输入编码会被
+  替换为所选汉字并保留在组字区，例如 `Oshao4` → 选 `少` → `O少`。
 - O 模式不接受直接输入汉字；组字区中的汉字只来自候选选择（或异体字替换）。
 - **部件候选完全来自当前方案已有的普通 translator/词典**，不再使用
-  `ids_data.bin` 的 `PY_CHAR`。单音节 `Omu` 显示该方案对 `mu` 的候选；
-  多音节 `Omukou` 直接显示 translator 组出的词/句候选。
+  `ids_data.bin` 的 `PY_CHAR`。单音节 `Omu4` 显示该方案对 `mu4` 的候选；
+  多音节 `Omu4kou3` 直接显示 translator 组出的词/句候选。
 - 只保留包含汉字的候选；纯英文、纯符号候选会被过滤。
 - O 模式不再把大写字母转小写。`OniRX` 这类编码原样交给 translator，
   `RX` 可由方案自身的辅助码规则处理，不会被 ids 拆成多部件。
-- 多字候选在状态中作为一层组件加入，例如 `Omukou` → 选 `木口` → `O木口'`；
+- 多字候选在状态中作为一层组件加入，例如 `Omu4kou3` → 选 `木口` → `O木口'`；
   结果检索仍按 `木`、`口` 两个部件求交。
 - 退格按单个汉字回退：`O木口'` 第一次退格变为 `O木'`，再退格删除整个组件层。
 - 连续拼音连写中不支持内部 `+`/`-`/`!`；请先选择部件，再输入后缀运算符。
@@ -380,15 +385,15 @@ ids_reverse:
 - `7/8/9/0`、方向键、PageUp/PageDown、逗号、句号放行给原有按键绑定。
 - `/`（触发符，可通过 `variant_trigger` 自定义）：**异体字查询**。以菜单当前选中
   候选为基准，从 `ids_variants.txt` 编译进 `ids_data.bin` 的变体表中查询其异体字。
-  例如 `Ocao` 选 `艹`、`kui` 选 `亏` 得到 `芌`，按 `/` 显示其异体字 `芋`；
-  `Ocao` 选 `艹`、`yu` 选 `于` 得到 `芋`，按 `/` 显示 `芌 芋`。单字部件候选
-  也支持直接查询，例如 `Okui` 选 `葵` 后按 `/` 显示 `葵` 的异体字
+  例如 `Ocao3` 选 `艹`、`kui1` 选 `亏` 得到 `芌`，按 `/` 显示其异体字 `芋`；
+  `Ocao3` 选 `艹`、`yu2` 选 `于` 得到 `芋`，按 `/` 显示 `芌 芋`。单字部件候选
+  也支持直接查询，例如 `Okui2` 选 `葵` 后按 `/` 显示 `葵` 的异体字
   `𦮙 𦷡 𫶙`，不需要先把 `葵` 加入状态。若已用空格把单字部件加入状态，而当前
   高亮结果没有异体字，则回退查询该部件本身。无变体时显示 `〔无异体字〕` 提示候选
   （选中即上屏基准字）。
 - 异体字替换：在异体字菜单中选中候选后按 `variant_replace_key`（默认 `Shift+V`），
-  会用该异体字替换 preedit 中的原字，而不是直接上屏。例如 `Okui` 选 `葵` 后按
-  `/` 选 `𦷡` 再按 `Shift+V`，preedit 变为 `O𦷡`；`Ocao` 选 `艹`、`gui` 选 `癸`
+  会用该异体字替换 preedit 中的原字，而不是直接上屏。例如 `Okui2` 选 `葵` 后按
+  `/` 选 `𦷡` 再按 `Shift+V`，preedit 变为 `O𦷡`；`Ocao3` 选 `艹`、`gui3` 选 `癸`
   得到 `葵` 后按 `/`，再选 `𦷡` 并替换，preedit 变为 `O艹癸𦷡`。替换后异体字会
   作为当前结果/部件存在：按空格直接上屏；继续输入运算符时，会以该异体字为
   部件继续运算，例如 `O葵/` 替换后输入 `亻-`。
@@ -440,7 +445,7 @@ patch:
     data_file: build/ids_data.bin
     custom_file: ids_custom.txt
     max_results: 60
-    # 留空 = 全拼；需要双拼/简拼/模糊音时填写 Rime 拼写代数规则。
+    # 留空 = 带调全拼；需要双拼/简拼/模糊音时填写 Rime 拼写代数规则。
     # algebra:
     #   - xform/^zh/v/
     #   - xform/^ch/i/
@@ -532,7 +537,7 @@ Lua 版仍然使用 Python 生成器，或直接复用 C++ 部署任务产出的
 
 ```sh
 cd plugins/ids-reverse
-python3 tools/generate_data_v4.py    # 依赖 pypinyin
+python3 tools/generate_data_v6.py    # 依赖 pypinyin
 ```
 
 生成器会读取 `data/` 下的：
@@ -545,9 +550,9 @@ python3 tools/generate_data_v4.py    # 依赖 pypinyin
 - `ids_variants.txt`（异体字表，`原始汉字\t异体字（空格分隔）`）
 - `wanxiang_charset.dict.yaml`（可选的本地字符集来源，不存在则跳过）
 
-产出 `data/ids_data.bin`（IDS4 v4，约 15.7MB）。该文件被 `.gitignore` 忽略，需要本地生成或从发布包获取。
+产出 `data/ids_data.bin`（IDS5 v6，约 21.7MB）。该文件被 `.gitignore` 忽略，需要本地生成或从发布包获取。
 
-> IDS4 v4 与 v3/v2/v1、旧 IDS3 数据文件不兼容。升级插件后必须重新生成 `ids_data.bin`；
+> IDS5 v6 与 IDS5 v5、IDS4 v4 及更早数据文件不兼容。升级插件后必须重新生成 `ids_data.bin`；
 > 读取到旧版本号时会直接加载失败。
 
 C++ 生成器与 Python 生成器应逐字节一致，可用以下脚本对拍：
@@ -559,7 +564,7 @@ plugins/ids-reverse/tests/compare_data_builder.sh build/plugins/ids-reverse/ids_
 数据检查：
 
 ```sh
-python3 tools/dump_ids_v4.py data/ids_data.bin
+python3 tools/dump_ids_v6.py data/ids_data.bin
 ```
 
 ### GitHub Actions 自动生成并发布
@@ -573,7 +578,7 @@ python3 tools/dump_ids_v4.py data/ids_data.bin
 在 GitHub 的 **Actions → Build and publish IDS data → Run workflow** 中运行。默认会：
 
 - 使用 Python 3.14 + `pypinyin==0.55.0` 生成 `ids_data.bin`；
-- 校验 IDS4 v4 结构并运行 Lua 功能测试；
+- 校验 IDS5 v6 结构并运行 Lua 功能测试；
 - 打包 `ids_reverse_data_sources.zip`（解压后得到 `ids_reverse/`，放入用户数据目录即可）；
 - 上传 `ids_data.bin` / `ids_reverse_data_sources.zip` 及对应 `.sha256` 作为 workflow artifact；
 - 创建或更新 `ids-data-latest` Release 并覆盖其中的资产。
@@ -625,23 +630,23 @@ build/plugins/ids-reverse/ids_reverse_data_gen --source plugins/ids-reverse/data
 
 ## 验证
 
-以下示例假定 `ids_reverse/algebra` 留空（全拼）。若配置了双拼等规则，请按
-规则对应的编码验证，例如 flypy 下 I 模式 `Ikzhc` 对应 `Ikouhao`，O 模式
-`Okz` 对应 `Okou`。
+以下示例假定 `ids_reverse/algebra` 留空（带调全拼）。若配置了双拼等规则，请按
+规则对应的编码验证，例如 flypy 下 I 模式 `Ikz3hc4` 对应 `Ikou3hao4`，O 模式
+`Okz3` 对应 `Okou3`。
 
 I 模式（部首拼音检字）：
 
-- `Imu` → 优先列出 `木`、`目`、`母` 等读音为 `mu` 的部件
-- `Idingkou` → 顶层 IDS 为 `丁 + 口` 的 `可` 优先，随后才是 `口 + 丁` 的 `叮`
-- `Ikouhao` → 包含读音 `kou` 与 `hao` 的部件，结果含 `號`
-- `Imumumu` → 包含三个 `mu` 类部件，首选 `森`
-- `Ihuohuohuohuo` → 四个火，首选 `燚`；`Ihuohuohuo` → 三个火，首选 `焱`
-- `Ishuigong` → 包含 `shui` 与 `gong` 类部件，如 `江`
-- `Ibibi` → 包含两个 `bi` 类部件，结果含 `比`
+- `Imu4` → 优先列出 `木`、`目` 等读音为 `mu4` 的部件；`Imu3` → `母`
+- `Iding1kou3` → 顶层 IDS 为 `丁 + 口` 的 `可` 优先，随后才是 `口 + 丁` 的 `叮`
+- `Ikou3hao4` → 包含读音 `kou3` 与 `hao4` 的部件，结果含 `號`
+- `Imu4mu4mu4` → 包含三个 `mu4` 类部件，首选 `森`
+- `Ihuo3huo3huo3huo3` → 四个火，首选 `燚`；`Ihuo3huo3huo3` → 三个火，首选 `焱`
+- `Ishui3gong1` → 包含 `shui3` 与 `gong1` 类部件，如 `江`
+- `Ibi3bi3` → 包含两个 `bi3` 类部件，结果含 `比`
 - `Im` → 前缀码，展开所有读音以 `m` 开头的部件
 - `Ish` → 前缀码，展开所有读音以 `sh` 开头的部件
 - `I木口` → 无结果（I 模式不支持汉字部件输入）
-- flypy：`Ikzhc`（等价于全拼 `Ikouhao`）；`Ikouhao` 在 flypy 下无结果
+- flypy：`Ikz3hc4`（等价于全拼 `Ikou3hao4`）；`Ikou3hao4` 在 flypy 下无结果
 
 O 模式：
 
@@ -649,14 +654,14 @@ O 模式：
 - `O匕匕` → 结果包含 `𫧇`
 - `O了` → `𠄏` 优先展示（`⿿` 为旋转操作符，不作为部件）
 - `O沐木` → `淋`
-- `Omukou` → translator 组出的 `木口` 候选（需词典支持），选中后结果含 `呆`
+- `Omu4kou3` → translator 组出的 `木口` 候选（需词典支持），选中后结果含 `呆`
   （如 `杏`、`呆`）；退格先回到 `木`
-- `Omumu` → translator 组出的 `木木` 候选，选中后得到 `林`
-- `Oshao` → 选 `少`；`shui` → 选 `水`；`+` → 首选 `沙`
-- `Omiao` → 选 `渺`；`shui` → 选 `水`；`-` → 按减法处理
-- `Osha` → 精确音节 `sha` 的全部候选（含 啥 / 砂 / 鲨 / 纱 / 挲 等，不截断）
-- `Osen` → 选 `森`；`mumu` → 选 `木木`；`-` → 首选 `木`
-- `Omu` → 选 `木`；`Omu` → 选 `木`；`kouri` → 选 `口日`；`!` → 排除含 `口` / `日` 的字
+- `Omu4mu4` → translator 组出的 `木木` 候选，选中后得到 `林`
+- `Oshao4` → 选 `少`；`shui3` → 选 `水`；`+` → 首选 `沙`
+- `Omiao3` → 选 `渺`；`shui3` → 选 `水`；`-` → 按减法处理
+- `Osha4` → 精确音节 `sha4` 的候选（含 `啥`）；`Osha1` 含 砂 / 鲨 / 纱 / 挲 等（不截断）
+- `Osen1` → 选 `森`；`mu4mu4` → 选 `木木`；`-` → 首选 `木`
+- `Omu4` → 选 `木`；`kouri4` → 选 `口日`；`!` → 排除含 `口` / `日` 的字
 - `O佩亻-` → `𫥞`，随后列出包含 `𫥞` 的字
 - `O春日-` → `𡗗`，随后列出 `春 / 蠢 / 惷` 等
 - `O森木-` → `林`，随后列出 `森 / 淋 / 琳 / 霖` 等
@@ -678,7 +683,7 @@ O 模式：
 - `O葵` → 单字部件候选，直接按 `/` → 显示异体字 `𦮙 𦷡 𫶙`
 - `O葵/` → 选 `𦷡` → `Shift+V` → preedit `O𦷡`
 - `O艹癸` → 选 `艹癸` → 结果 `葵` → `/` → 选 `𦷡` → `Shift+V` → preedit `O艹癸𦷡`
-- `Omu` + 回车 → 以 `mu` 作为部件继续检字
+- `Omu4` + 回车 → 以 `mu4` 作为部件继续检字
 - `ids_commit_key`（默认 `Ctrl+Shift+I`）→ 上屏当前候选 IDS
 
 拼写代数：
@@ -689,14 +694,15 @@ ids_reverse:
     - xform/^zh/v/
     - xform/^ch/i/
     - xform/^sh/u/
-    - xform/(.)ou$/$1z/
-    - xform/(.)iao$/$1n/
+    - xform/(.)ou([1-5])$/$1z$2/
+    - xform/(.)iao([1-5])$/$1n$2/
 ```
 
-- `Okz` → `kou` 的部件候选
-- `Omn` → `miao` 的部件候选
-- `Omukz` → translator 对 `mukou` 的组词候选
-- 未配置 `algebra` 时 `Okou`、`Omukou` 正常按全拼切分
+- `Okz3` → `kou3` 的部件候选
+- `Omn4` → `miao4` 的部件候选
+- `Omu4kz3` → translator 对 `mu4kou3` 的组词候选
+- 未配置 `algebra` 时 `Okou3`、`Omu4kou3` 正常按带调全拼切分
+- 如需无调输入，可在 algebra 中显式添加 `xform/[1-5]$//`
 
 逆波兰后缀表达式：
 
@@ -713,8 +719,8 @@ ids_reverse:
 
 性能目标：单字查询 <0.1ms、多项查询 <1ms。
 
-IDS4 开发机基准（1,278 条单部件/双部件/加减查询混合，含冷热数据）：
-旧实现约 0.50–0.57 ms/条，IDS4 约 0.058 ms/条（约 9×）。
+IDS5 v6 开发机基准（1,278 条单部件/双部件/加减查询混合，含冷热数据）：
+历史实现约 0.50–0.57 ms/条，当前实现约 0.058 ms/条（约 9×）。
 
 ---
 
@@ -722,6 +728,6 @@ IDS4 开发机基准（1,278 条单部件/双部件/加减查询混合，含冷�
 
 - O 模式已完全由 C++ 实现，不再需要 `ids_dict.bin` / `ids_offset.bin` /
   `ids_info.bin` / `ids_info_idx.bin`，也不再需要 Lua 组件。
-- `ids_search.lua` 与 `ids_page_processor.lua` 为历史文件，不再与 IDS4 磁盘格式对应
+- `ids_search.lua` 与 `ids_page_processor.lua` 为历史文件，不再与当前 IDS5 v6 磁盘格式对应
   （`ids_page_processor.lua` 仍可用于翻页键处理）。
 - `examples/ids_custom.txt` 是可选的自定义读音/禁用分区示例，默认不启用任何规则。

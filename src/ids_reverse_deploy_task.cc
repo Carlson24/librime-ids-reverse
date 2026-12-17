@@ -18,7 +18,7 @@ namespace ids_reverse {
 
 namespace {
 
-constexpr uint32_t kBuilderVersion = 1;
+constexpr uint32_t kBuilderVersion = 2;
 constexpr char kStampSuffix[] = ".stamp";
 
 constexpr const char* kEngineComponentLists[] = {

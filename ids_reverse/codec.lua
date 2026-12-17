@@ -327,7 +327,8 @@ local function create_codec_module(text, regex)
   function M.get_codec(store, config)
     local rules = config and config.algebra or {}
     local key = table.concat(rules, "\30") .. "\31"
-                .. tostring(store and store.num_chars or 0)
+                .. tostring(store and store.num_chars or 0) .. "\31"
+                .. tostring(store)
     local codec = codec_cache[key]
     if not codec then
       codec = M.build_codec(store, rules)

@@ -47,7 +47,7 @@ engine:
     - uniquifier
 
 speller:
-  alphabet: "abcdefghijklmnopqrstuvwxyz'"
+  alphabet: "abcdefghijklmnopqrstuvwxyz'12345"
   delimiter: " '"
 
 menu:
@@ -57,13 +57,15 @@ ids_reverse:
   data_file: build/ids_data.bin
   custom_file: ids_custom.txt
   max_results: 150
-  # 输入编码：Rime 拼写代数规则；留空 = 全拼。
+  # 输入编码：Rime 拼写代数规则；留空 = 带调全拼（如 mu4、kou3hao4）。
+  # 声调用末尾 1-5 表示，轻声为 5；规则需自行保留或处理声调数字。
+  # 如需无调输入，可添加：xform/[1-5]$//
   # algebra:
   #   - xform/^zh/v/
   #   - xform/^ch/i/
   #   - xform/^sh/u/
-  #   - xform/iu$/q/
-  #   - xform/(.)ei$/$1w/
+  #   - xform/iu([1-5])$/q$1/
+  #   - xform/(.)ei([1-5])$/$1w$2/
   show_pinyin: true
   show_ids: true
   show_unicode: true

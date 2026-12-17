@@ -22,6 +22,64 @@ def data_path(name):
     return os.path.join(DATA_DIR, name)
 
 
+TONED_PINYIN_RE = re.compile(r"^[a-z]+[1-5]$")
+_TONE_MARK_DIGITS = {
+    0x0304: '1',  # macron
+    0x0301: '2',  # acute
+    0x030C: '3',  # caron
+    0x0300: '4',  # grave
+}
+
+
+def toned_readings_of(ch):
+    """Return normalized tone-numbered pinyin readings (neutral tone = 5)."""
+    try:
+        res = pypinyin.pinyin(ch, style=pypinyin.Style.TONE3,
+                              heteronym=True, errors='ignore',
+                              neutral_tone_with_five=True)
+    except Exception:
+        return []
+    out = []
+    seen = set()
+    for value in (res[0] if res else []):
+        if not value:
+            continue
+        value = value.replace('ü', 'v').replace('Ü', 'V').lower()
+        if TONED_PINYIN_RE.match(value) and value not in seen:
+            seen.add(value)
+            out.append(value)
+    return out
+
+
+def numbered_tone_from_display(py_display):
+    """Convert one display pinyin syllable (diacritics) to numbered pinyin."""
+    if not py_display:
+        return ''
+    text_value = py_display.replace('ü', 'v').replace('Ü', 'V')
+    letters = []
+    tones = []
+    for c in unicodedata.normalize('NFKD', text_value):
+        if unicodedata.combining(c):
+            code = ord(c)
+            if code in _TONE_MARK_DIGITS:
+                tones.append(_TONE_MARK_DIGITS[code])
+            else:
+                return ''
+            continue
+        c = c.lower()
+        if not ('a' <= c <= 'z'):
+            return ''
+        letters.append(c)
+    if not letters or len(tones) > 1:
+        return ''
+    value = ''.join(letters) + (tones[0] if tones else '5')
+    return value if TONED_PINYIN_RE.match(value) else ''
+
+
+def is_toned_pinyin(value):
+    return bool(value) and bool(TONED_PINYIN_RE.match(value))
+
+
 BABELSTONE_IDS_PATH = data_path("IDS_raw.TXT")
 ZITOOLS_LV2_PATH = data_path("ids_zitools.txt")
 ZITOOLS_LV1_PATH = data_path("ids_lv1.txt")
@@ -476,6 +534,92 @@ if os.path.exists(_excel_pinyin_path):
                     RADICAL_PINYIN[_c].append(_py)
     print(f"Loaded {len(_excel_pys)} component mappings from Excel Sheet 2 (excel_sheet2_pinyin.json).")
 
+# Tone fallbacks for radical/stroke alias readings that pypinyin does not
+# provide for the alias character itself. Explicit per-reading overrides win
+# over this table.
+_RADICAL_TONE_FALLBACK = {
+    'bao': 'bao3', 'bei': 'bei4', 'biao': 'biao1', 'bing': 'bing1',
+    'cao': 'cao3', 'ce': 'ce4', 'cha': 'cha1', 'chang': 'chang2',
+    'chuan': 'chuan1', 'chun': 'chun1', 'chuo': 'chuo4', 'dai': 'dai3',
+    'dang': 'dang1', 'dao': 'dao1', 'de': 'de2', 'dong': 'dong1',
+    'er': 'er3', 'fanwen': 'fanwen5', 'feng': 'feng1', 'fu': 'fu4',
+    'gai': 'gai4', 'ge': 'ge1', 'gong': 'gong1', 'gou': 'gou1',
+    'gu': 'gu3', 'huo': 'huo3', 'ji': 'ji3', 'jiang': 'jiang1',
+    'jin': 'jin1', 'jiu': 'jiu4', 'juan': 'juan3', 'kou': 'kou3',
+    'kuang': 'kuang1', 'kui': 'kui1', 'lao': 'lao3', 'liang': 'liang2',
+    'lou': 'lou2', 'mi': 'mi4', 'mian': 'mian2', 'mu': 'mu4',
+    'na': 'na4', 'niu': 'niu2', 'nu': 'nv4', 'pan': 'pan2',
+    'pie': 'pie3', 'pu': 'pu1', 'qian': 'qian1', 'quan': 'quan2',
+    'ren': 'ren2', 'ri': 'ri4', 'rou': 'rou4', 'shan': 'shan1',
+    'shen': 'shen1', 'shi': 'shi4', 'shui': 'shui3', 'si': 'si4',
+    'tong': 'tong1', 'tu': 'tu1', 'wang': 'wang2', 'wen': 'wen2',
+    'xian': 'xian2', 'xiao': 'xiao3', 'xin': 'xin1', 'xing': 'xing2',
+    'xiu': 'xiu1', 'yang': 'yang2', 'yao': 'yao2', 'yi': 'yi4',
+    'yu': 'yu4', 'yue': 'yue4', 'zhang': 'zhang3', 'zhe': 'zhe2',
+    'zhewen': 'zhewen5', 'zhu': 'zhu2', 'zhua': 'zhua3',
+    'zhuang': 'zhuang1', 'zhuo': 'zhuo2', 'zou': 'zou3', 'zu': 'zu2',
+}
+
+_STROKE_TONE_FALLBACK = {
+    'zhe': 'zhe2', 'wan': 'wan1', 'gou': 'gou1', 'heng': 'heng2',
+    'shu': 'shu4', 'pie': 'pie3', 'na': 'na4', 'dian': 'dian3',
+    'ti': 'ti2', 'xie': 'xie2', 'bian': 'bian3', 'quan': 'quan1',
+}
+
+_RADICAL_TONE_OVERRIDES = {
+    ('疒', 'bing'): 'bing4',
+    ('氵', 'shui'): 'shui3',
+    ('扌', 'shou'): 'shou3',
+    ('忄', 'xin'): 'xin1',
+    ('子', 'zi'): 'zi3',
+    ('乛', 'ya'): 'ya4',
+    ('⺭', 'yi'): 'yi1',
+    ('𧘇', 'yi'): 'yi1',
+    ('⻗', 'yu'): 'yu3',
+    ('𩵋', 'yu'): 'yu2',
+    ('⻠', 'shi'): 'shi2',
+    ('⻡', 'shi'): 'shi2',
+    ('𩙿', 'shi'): 'shi2',
+    ('冂', 'tong'): 'tong2',
+    ('女', 'nu'): 'nv4',
+    ('𠕁', 'ce'): 'ce4',
+    ('𠕋', 'ce'): 'ce4',
+    ('龸', 'dang'): 'dang1',
+}
+
+
+def _toned_radical_readings(comp, pys):
+    by_base = {}
+    for value in toned_readings_of(comp):
+        base = re.sub(r'[1-5]$', '', value)
+        by_base.setdefault(base, []).append(value)
+    out = []
+    seen = set()
+    for py in pys:
+        override = _RADICAL_TONE_OVERRIDES.get((comp, py))
+        if override is not None:
+            chosen = override
+        elif comp in STROKE_DATA and py in _STROKE_TONE_FALLBACK:
+            chosen = _STROKE_TONE_FALLBACK[py]
+        elif py in by_base:
+            chosen = by_base[py][0]
+        elif py in _RADICAL_TONE_FALLBACK:
+            chosen = _RADICAL_TONE_FALLBACK[py]
+        else:
+            raise ValueError(f"missing tone for radical reading {comp!r}: {py!r}")
+        if not is_toned_pinyin(chosen):
+            raise ValueError(f"invalid toned radical reading {comp!r}: {chosen!r}")
+        if chosen not in seen:
+            seen.add(chosen)
+            out.append(chosen)
+    return out
+
+
+RADICAL_PINYIN = {
+    comp: _toned_radical_readings(comp, pys)
+    for comp, pys in RADICAL_PINYIN.items()
+}
+
 # Standard Kangxi radicals and common atomic radicals that should not be decomposed further when computing direct keys
 BASIC_RADICALS = set(
     '一丨丿丶乙亅二亠人儿入八冂冖冫几凵刀力勹匕匚匸十卜卩厂厶又'
@@ -911,14 +1055,8 @@ def main():
             for py in RADICAL_PINYIN[comp]:
                 pinyin_to_comps[py].add(comp)
         else:
-            try:
-                pys = pypinyin.pinyin(comp, style=pypinyin.Style.NORMAL, errors='ignore')
-                if pys and pys[0]:
-                    py_str = "".join(pys[0]).lower()
-                    if py_str.isalpha():
-                        pinyin_to_comps[py_str].add(comp)
-            except Exception:
-                pass
+            for py in toned_readings_of(comp):
+                pinyin_to_comps[py].add(comp)
 
     # Ensure all components and strokes defined in RADICAL_PINYIN are added
     for comp, py_list in RADICAL_PINYIN.items():
@@ -1004,8 +1142,9 @@ def main():
     }
 
     def comp_sort_key(py, c):
-        if py in RADICAL_PREFERRED_ORDER and c in RADICAL_PREFERRED_ORDER[py]:
-            return (0, RADICAL_PREFERRED_ORDER[py].index(c), 0, 0)
+        base_py = re.sub(r'[1-5]$', '', py)
+        if base_py in RADICAL_PREFERRED_ORDER and c in RADICAL_PREFERRED_ORDER[base_py]:
+            return (0, RADICAL_PREFERRED_ORDER[base_py].index(c), 0, 0)
         tier = 1 if (c in BASIC_RADICALS or c in STROKE_DATA) else 2
         cp = ord(c) if len(c) == 1 else 0
         w = calculate_char_weight(c, weights) if cp else 0
@@ -1085,7 +1224,7 @@ def main():
             f.write(f"{ch}\t{py_display}\t{clean_seq}\t{u_code}\t{block}\t{keys_str}\t{tot_comps}\t{freq_score}\n")
             meta_records.append((cp, freq_score, block_id, tot_comps, py_display, clean_seq, keys_str))
 
-    print("Step 8: Building IDS4 single-file data (ids_data.bin)...")
+    print("Step 8: Building IDS5 v6 single-file data (ids_data.bin)...")
     import struct
 
     # ---- C2 canon: identical to the runtime CanonMap in src/ids_store.cc ----
@@ -1200,43 +1339,19 @@ def main():
     # ---- 全字符拼音索引（含异读）----
     # O 模式部件候选需要覆盖所有字，而不只是倒排索引里出现过的部件。
 
-    def strip_tone(py):
-        py = py.replace('ü', 'v').replace('Ü', 'V')
-        out = []
-        for c in unicodedata.normalize('NFKD', py):
-            if unicodedata.combining(c):
-                continue
-            out.append(c)
-        return ''.join(out).lower()
-
     def char_readings(ch, cp):
-        readings = set()
-        try:
-            res = pypinyin.pinyin(ch, style=pypinyin.Style.NORMAL,
-                                  heteronym=True, errors='ignore')
-            if res and res[0]:
-                readings.update(py for py in res[0] if py and py.isalpha())
-        except Exception:
-            pass
+        readings = set(toned_readings_of(ch))
         if not readings:
             rec = meta_by_cp.get(cp)
             py_display = rec[4] if rec else ''
             if py_display:
-                py = strip_tone(py_display)
-                if py and py.isalpha():
+                py = numbered_tone_from_display(py_display)
+                if is_toned_pinyin(py):
                     readings.add(py)
         if not readings:
             canon_ch = resolve_unified_char(cp, ch)
             if canon_ch and canon_ch != ch:
-                try:
-                    res = pypinyin.pinyin(canon_ch,
-                                          style=pypinyin.Style.NORMAL,
-                                          heteronym=True, errors='ignore')
-                    if res and res[0]:
-                        readings.update(py for py in res[0]
-                                        if py and py.isalpha())
-                except Exception:
-                    pass
+                readings.update(toned_readings_of(canon_ch))
         return readings
 
     # ---- 预计算顶层叶子 / 原子部件（与运行时语义一致）----
@@ -1689,7 +1804,7 @@ def main():
         for cid in cids:
             PC += struct.pack('<I', cid)
 
-    # ---- PY_POST (IDS5: 基于 PY 部件读音表的音节级倒排，含跨字重数 1..4) ----
+    # ---- PY_POST (IDS5 v6: 基于 PY 部件读音表的音节级倒排，含跨字重数 1..4) ----
     self_pys_by_tok = [[] for _ in range(NT)]
     py_tok_lists = []
     for py_idx, (py, comps) in enumerate(py_items):
@@ -1844,7 +1959,7 @@ def main():
         blobs.append((offset, data))
         offset += len(data)
     # flags bit 0 (1): char id is pre-sorted by (-freq, cp)
-    header = struct.pack('<4sHHIIIIII', b'IDS5', 5, 1, MAX_CP, N,
+    header = struct.pack('<4sHHIIIIII', b'IDS5', 6, 1, MAX_CP, N,
                          len(KEY_REC) // 20, len(sections), 0, 0)
 
     out = data_path("ids_data.bin")
@@ -1863,10 +1978,10 @@ def main():
     assert len(header) == 32
     assert len(table) == table_size
     assert N == len(chars)
-    print("IDS4 self-check passed.")
+    print("IDS5 v6 self-check passed.")
     print(f"chars={N} tokens={NT} keys={len(KEY_REC) // 20} "
           f"post={len(POST)} leaves={len(LEAVES)} atoms={len(ATOMS)}")
-    print(f"IDS4 file size: {os.path.getsize(out) / 1024 / 1024:.2f} MB")
+    print(f"IDS5 v6 file size: {os.path.getsize(out) / 1024 / 1024:.2f} MB")
     print(f"Index text size: {os.path.getsize(OUTPUT_INDEX) / 1024 / 1024:.2f} MB")
     print(f"Meta text size: {os.path.getsize(OUTPUT_META) / 1024 / 1024:.2f} MB")
 

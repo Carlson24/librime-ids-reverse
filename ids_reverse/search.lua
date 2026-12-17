@@ -12,7 +12,7 @@ local function create_search_module(text, store_mod)
   local NO_TOKEN = text.NO_TOKEN
   local CANON_EQUIV = text.CANON_EQUIV
   local ascii_lower = text.ascii_lower
-  local is_ascii_alpha_only = text.is_ascii_alpha_only
+  local is_ascii_code_only = text.is_ascii_code_only
   local decode_next = text.decode_next
   local cp_to_utf8 = text.cp_to_utf8
   local utf8_chars = text.utf8_chars
@@ -447,7 +447,7 @@ local function create_search_module(text, store_mod)
       add_token(t)
       if #keys > 0 then return keys end
     end
-    if use_py_post and store.has_py_post and is_ascii_alpha_only(term) then
+    if use_py_post and store.has_py_post and is_ascii_code_only(term) then
       if add_py_post(ascii_lower(term)) then return keys end
     end
     local pit = store.py_map[term]
@@ -458,7 +458,7 @@ local function create_search_module(text, store_mod)
     local rt = store:resolve_term(term)
     if rt ~= nil then add_token(rt) end
     if #keys > 0 or not allow_prefix or not codec
-       or not is_ascii_alpha_only(term) then
+       or not is_ascii_code_only(term) then
       return keys
     end
     -- I 模式前缀码：优先使用 PY_POST 折叠前缀音节。
@@ -723,7 +723,7 @@ local function create_search_module(text, store_mod)
     local s = clean_operand_text(strip_space(raw))
     if s == "" then return nil end
 
-    if is_ascii_alpha_only(s) then
+    if is_ascii_code_only(s) then
       local item = normalize_algebra_item(store, s, codec)
       if item == "" then return nil end
       return { components = { item }, excludes = {}, has_sub = false,
@@ -990,7 +990,7 @@ local function create_search_module(text, store_mod)
     local idx_map, need_arr, needed, n = {}, {}, false, 0
     for _, r in ipairs(raw or normalized) do
       for _, ch in ipairs(utf8_chars(r)) do
-        if not is_ascii_alpha_only(ch) then
+        if not is_ascii_code_only(ch) then
           local t = store:find_token(ch)
           if t ~= nil then
             local qi = idx_map[t]
@@ -1279,7 +1279,7 @@ local function create_search_module(text, store_mod)
         out[#out + 1] = t
       end
     end
-    if pinyin_terms and is_ascii_alpha_only(term) then
+    if pinyin_terms and is_ascii_code_only(term) then
       local tokens = store.py_map[ascii_lower(term)]
       if not tokens then return out end
       for _, t in ipairs(tokens) do
@@ -1458,7 +1458,7 @@ local function create_search_module(text, store_mod)
         out[#out + 1] = t
       end
     end
-    if not is_ascii_alpha_only(term) then return out end
+    if not is_ascii_code_only(term) then return out end
     local lower = ascii_lower(term)
     local tokens = store.py_map[lower]
     if tokens then
@@ -2017,7 +2017,7 @@ local function create_search_module(text, store_mod)
   end
 
   local function collect_component_front(store, normalized, disabled_blocks)
-    if #normalized ~= 1 or not is_ascii_alpha_only(normalized[1]) then
+    if #normalized ~= 1 or not is_ascii_code_only(normalized[1]) then
       return {}
     end
     local tokens = store.py_map[ascii_lower(normalized[1])]
@@ -2455,7 +2455,7 @@ local function create_search_module(text, store_mod)
     end
     if code == "" then return {} end
     code = ascii_lower(code)
-    if not is_ascii_alpha_only(code) then return {} end
+    if not is_ascii_code_only(code) then return {} end
 
     local pkey = codec.id .. ":" .. code .. ":" .. tostring(limit or 0)
     local phit = cache_get(prefix_cache, pkey)

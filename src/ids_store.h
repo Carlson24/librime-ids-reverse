@@ -1,6 +1,6 @@
 //
 // ids_store.h — ids_reverse 插件数据层。
-// 加载 IDS4 单文件（mmap 惰性映射），提供稠密 id / 热字段 / 整数部件匹配。
+// 加载 IDS5 v6 单文件（mmap 惰性映射），提供稠密 id / 热字段 / 整数部件匹配。
 //
 #ifndef RIME_IDS_REVERSE_IDS_STORE_H_
 #define RIME_IDS_REVERSE_IDS_STORE_H_
@@ -31,16 +31,16 @@ const rime::hash_map<std::string, int>& BlockAliasMap();
 constexpr uint16_t kNoToken = 0xFFFF;
 constexpr uint32_t kInvalidId = 0xFFFFFFFF;
 
-// IDS4 section type ids（必须与 generate_data_v4.py 一致）。
+// IDS5 v6 section type ids（必须与 generate_data_v6.py 一致）。
 enum SectionType {
   kSecCp2Id = 1,
   kSecId2Cp = 2,
   kSecHot = 3,
   kSecColdIdx = 4,
-  kSecAlts = 5,  // reserved (IDS4 v4)
+  kSecAlts = 5,  // reserved (IDS5 v6)
   kSecLeaves = 6,
   kSecAtoms = 7,
-  kSecCompSet = 8,  // reserved (IDS4 v4)
+  kSecCompSet = 8,  // reserved (IDS5 v6)
   kSecCold = 9,
   kSecTokens = 10,
   kSecPy = 11,
@@ -140,12 +140,12 @@ struct HotRec {
   uint32_t leaf_off = 0;
   uint32_t atom_off = 0;
 };
-static_assert(sizeof(HotRec) == 16, "HotRec must match IDS4 CharRec");
+static_assert(sizeof(HotRec) == 16, "HotRec must match IDS5 v6 CharRec");
 
 struct ColdIdxRec {
   uint32_t cold_off = 0;
 };
-static_assert(sizeof(ColdIdxRec) == 4, "ColdIdxRec must match IDS4");
+static_assert(sizeof(ColdIdxRec) == 4, "ColdIdxRec must match IDS5 v6");
 
 struct KeyEntry {
   uint32_t head_off = 0;  // POST 区字节偏移
@@ -205,7 +205,7 @@ inline uint32_t Ctz64(uint64_t x) {
   return n;
 }
 
-// IDS4 数据仓库：mmap 惰性映射 + 稠密 id 直索引。
+// IDS5 v6 数据仓库：mmap 惰性映射 + 稠密 id 直索引。
 class IdsStore {
  public:
   static IdsStore& Instance();
@@ -216,9 +216,7 @@ class IdsStore {
   uint32_t num_chars() const { return num_chars_; }
   uint32_t max_cp() const { return max_cp_; }
   uint16_t flags() const { return flags_; }
-  bool id_sorted_by_freq() const {
-    return (flags_ & kFlagIdSortedByFreq) != 0;
-  }
+  bool id_sorted_by_freq() const { return (flags_ & kFlagIdSortedByFreq) != 0; }
 
   uint32_t IdOfCp(uint32_t cp) const {
     if (cp == 0 || cp >= max_cp_)
@@ -487,7 +485,7 @@ class IdsStore {
   const std::map<std::string, std::vector<uint16_t>>& py_map() const {
     return py_map_;
   }
-  // O 模式部件候选：无调拼音 -> 全字符 id（按字频降序，首次使用时惰性解析）。
+  // O 模式部件候选：带调拼音 -> 全字符 id（按字频降序，首次使用时惰性解析）。
   const std::map<std::string, std::vector<uint32_t>>& py_char_map() const;
 
   std::shared_ptr<const std::vector<uint64_t>> GetAllowedWords(
@@ -546,7 +544,8 @@ class IdsStore {
   const uint8_t* alt_data_ = nullptr;
   const uint8_t* py_post_data_ = nullptr;
   std::vector<KeyRec> py_post_entries_;
-  std::unordered_map<std::string, std::pair<uint32_t, uint32_t>> py_post_ranges_;
+  std::unordered_map<std::string, std::pair<uint32_t, uint32_t>>
+      py_post_ranges_;
 
   const uint8_t* pychar_sec_ = nullptr;
   uint64_t pychar_len_ = 0;

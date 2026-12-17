@@ -3,7 +3,7 @@
 -- 本文件仅作为薄装配层，对外暴露四个 Rime 组件与测试内部接口 `_internal`；
 -- 具体逻辑按职责拆分为 `ids_reverse/` 目录下的 7 个独立子模块：
 --   ids_reverse/text.lua       — UTF-8 编解码、规范化映射 (canon) 与注释格式化
---   ids_reverse/store.lua      — IDS4 v4 单文件索引 (`ids_data.bin`) 分页读取与自定义规则
+--   ids_reverse/store.lua      — IDS5 v6 单文件索引 (`ids_data.bin`) 分页读取与自定义规则
 --   ids_reverse/regex.lua      — Boost.Regex 轻量子集与拼写代数快路径规则编译
 --   ids_reverse/codec.lua      — 拼写代数编解码器 (`Codec`) 与拼音音节切分
 --   ids_reverse/search.lua     — 部件分解、倒排求交、RPN 部件代数与多策略排序

@@ -36,6 +36,12 @@ function M.is_ascii_alpha_only(s)
   return s:match("^[A-Za-z]+$") ~= nil
 end
 
+--- 判断字符串是否为带调拼音编码字符（ASCII 字母或声调数字 1-5）。
+function M.is_ascii_code_only(s)
+  if s == "" then return false end
+  return s:match("^[A-Za-z1-5]+$") ~= nil
+end
+
 --- 判断字符串是否包含空白字符。
 function M.has_whitespace(s)
   return s:find("[ \t\r\n]") ~= nil

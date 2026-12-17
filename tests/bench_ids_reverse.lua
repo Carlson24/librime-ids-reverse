@@ -66,9 +66,9 @@ local function bench(fn, cold_iter, warm_iter)
 end
 
 local cases = {
-  { "I 单音节 kou", function() I.search_components(store, "kou", 60, full, nil) end },
-  { "I 双音节 kouhao", function() I.search_components(store, "kouhao", 60, full, nil) end },
-  { "I 三音节 mumumu", function() I.search_components(store, "mumumu", 60, full, nil) end },
+  { "I 单音节 kou3", function() I.search_components(store, "kou3", 60, full, nil) end },
+  { "I 双音节 kou3hao4", function() I.search_components(store, "kou3hao4", 60, full, nil) end },
+  { "I 三音节 mu4mu4mu4", function() I.search_components(store, "mu4mu4mu4", 60, full, nil) end },
   { "I 前缀 m", function() I.search_components(store, "m", 60, full, nil) end },
   { "O 单部件 木木", function() I.search_hybrid(store, { "木木" }, full, 60, nil) end },
   { "O 双部件 木口", function() I.search_hybrid(store, { "木口" }, full, 60, nil) end },
@@ -78,7 +78,7 @@ local cases = {
   { "O 递归 章日-十-", function() I.search_hybrid(store, { "章", "日", "-", "十", "-" }, full, 60, nil) end },
   { "O 异体基准 艹亏", function() I.search_hybrid(store, { "艹", "亏" }, full, 60, nil) end },
   { "O 单层表达式 森木-", function() I.search_hybrid(store, { "森木-" }, full, 60, nil) end },
-  { "部件候选 mu", function() I.get_component_candidates(store, "mu", full, 80) end },
+  { "部件候选 mu4", function() I.get_component_candidates(store, "mu4", full, 80) end },
   { "部件候选 m", function() I.get_component_candidates(store, "m", full, 80) end },
 }
 

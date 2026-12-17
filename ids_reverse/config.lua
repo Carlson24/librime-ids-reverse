@@ -384,7 +384,7 @@ local function create_config_module(text, store_mod, codec_mod)
         if not flush_ascii() then return out end
         i = i + 1
       elseif c:byte() < 0x80 then
-        if not c:match("^[A-Za-z]$") then return out end
+        if not c:match("^[A-Za-z1-5]$") then return out end
         ascii[#ascii + 1] = c
         i = i + 1
       else

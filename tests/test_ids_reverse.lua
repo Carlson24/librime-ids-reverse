@@ -17,15 +17,15 @@ assert(store, "failed to load " .. bin .. ": " .. tostring(err))
 local full = I.get_codec(store, { algebra = {} })
 local flypy_rules = {
   "xform/^zh/v/", "xform/^ch/i/", "xform/^sh/u/",
-  "xform/iu$/q/", "xform/(.)ei$/$1w/", "xform/uan$/r/",
-  "xform/[uv]e$/t/", "xform/un$/y/", "xform/uo$/o/", "xform/ie$/p/",
-  "xform/(.)iao$/$1n/", "xform/(.)iang$/$1l/", "xform/(.)iong$/$1s/",
-  "xform/(.)uai$/$1k/", "xform/(.)ing$/$1k/", "xform/(.)ian$/$1m/",
-  "xform/(.)uang$/$1l/", "xform/(.)ai$/$1d/", "xform/(.)en$/$1f/",
-  "xform/(.)eng$/$1g/", "xform/(.)ang$/$1h/", "xform/(.)an$/$1j/",
-  "xform/(.)ou$/$1z/", "xform/(.)ao$/$1c/", "xform/(.)in$/$1b/",
-  "xform/(.)ia$/$1x/", "xform/(.)ua$/$1x/", "xform/(.)ong$/$1s/",
-  "xform/(.)ui$/$1v/",
+  "xform/iu([1-5])$/q$1/", "xform/(.)ei([1-5])$/$1w$2/", "xform/uan([1-5])$/r$1/",
+  "xform/[uv]e([1-5])$/t$1/", "xform/un([1-5])$/y$1/", "xform/uo([1-5])$/o$1/", "xform/ie([1-5])$/p$1/",
+  "xform/(.)iao([1-5])$/$1n$2/", "xform/(.)iang([1-5])$/$1l$2/", "xform/(.)iong([1-5])$/$1s$2/",
+  "xform/(.)uai([1-5])$/$1k$2/", "xform/(.)ing([1-5])$/$1k$2/", "xform/(.)ian([1-5])$/$1m$2/",
+  "xform/(.)uang([1-5])$/$1l$2/", "xform/(.)ai([1-5])$/$1d$2/", "xform/(.)en([1-5])$/$1f$2/",
+  "xform/(.)eng([1-5])$/$1g$2/", "xform/(.)ang([1-5])$/$1h$2/", "xform/(.)an([1-5])$/$1j$2/",
+  "xform/(.)ou([1-5])$/$1z$2/", "xform/(.)ao([1-5])$/$1c$2/", "xform/(.)in([1-5])$/$1b$2/",
+  "xform/(.)ia([1-5])$/$1x$2/", "xform/(.)ua([1-5])$/$1x$2/", "xform/(.)ong([1-5])$/$1s$2/",
+  "xform/(.)ui([1-5])$/$1v$2/",
 }
 local flypy = I.get_codec(store, { algebra = flypy_rules })
 
@@ -70,25 +70,26 @@ ok(I.build_comment(store, wood_id, true, true, true, true, "unicode")
    :find("6728", 1, true) ~= nil, "候选注释包含 Unicode")
 ok(I.ids_of_text(store, "木") ~= "", "IDS 结构输出")
 
-local kz = flypy:decode_exact("kz")
-ok(#kz == 1 and kz[1] == "kou", "flypy 双拼 kz -> kou")
-local mn_segs = I.segment_alpha_string(store, "mn", flypy)
-ok(#mn_segs == 1 and mn_segs[1] == "miao", "flypy mn -> miao")
-local mn_pending = I.parse_pending_components(store, "mn", flypy)
+local kz = flypy:decode_exact("kz3")
+ok(#kz == 1 and kz[1] == "kou3", "flypy 双拼 kz3 -> kou3")
+local mn_segs = I.segment_alpha_string(store, "mn4", flypy)
+ok(#mn_segs == 1 and mn_segs[1] == "miao4", "flypy mn4 -> miao4")
+local mn_pending = I.parse_pending_components(store, "mn4", flypy)
 ok(mn_pending.valid and #mn_pending.tokens == 1
-   and mn_pending.tokens[1] == "miao", "pending mn -> miao")
-local miao_ids = I.get_component_candidates(store, "miao", full, 0)
-local miao_chars = chars(miao_ids)
-ok(contains(miao_chars, "渺") and contains(miao_chars, "妙")
-   and contains(miao_chars, "苗"), "miao 部件候选")
-local segs = I.segment_alpha_string(store, "mukou", full)
-ok(#segs == 2 and segs[1] == "mu" and segs[2] == "kou", "全拼切分 mukou")
+   and mn_pending.tokens[1] == "miao4", "pending mn4 -> miao4")
+local miao3 = chars(I.get_component_candidates(store, "miao3", full, 0))
+local miao4 = chars(I.get_component_candidates(store, "miao4", full, 0))
+local miao2 = chars(I.get_component_candidates(store, "miao2", full, 0))
+ok(contains(miao3, "渺") and contains(miao3, "妙")
+   and contains(miao4, "妙") and contains(miao2, "苗"), "带调 miao 部件候选")
+local segs = I.segment_alpha_string(store, "mu4kou3", full)
+ok(#segs == 2 and segs[1] == "mu4" and segs[2] == "kou3", "全拼切分 mu4kou3")
 
 -- 拼写代数
-local mukz = I.segment_alpha_string(store, "mukz", flypy)
-ok(#mukz == 2 and mukz[1] == "mu" and mukz[2] == "kou", "flypy 切分 mukz")
-local strict_kou = I.segment_alpha_string(store, "kou", flypy)
-ok(not (#strict_kou == 1 and strict_kou[1] == "kou"),
+local mukz = I.segment_alpha_string(store, "mu4kz3", flypy)
+ok(#mukz == 2 and mukz[1] == "mu4" and mukz[2] == "kou3", "flypy 切分 mu4kz3")
+local strict_kou = I.segment_alpha_string(store, "kou3", flypy)
+ok(not (#strict_kou == 1 and strict_kou[1] == "kou3"),
    "严格 algebra 不接受未保留的全拼")
 
 local abbrev = I.build_codec(store, { "abbrev/^([a-z]).+$/$1/" })
@@ -97,16 +98,16 @@ ok(#abbrev_m > 10, "abbrev 展开多个拼音")
 local abbrev_seg = abbrev:segment("m")
 ok(#abbrev_seg == 1 and abbrev_seg[1] == "m", "abbrev 歧义编码保留原文")
 
-local derive = I.build_codec(store, { "derive/^([jqxy])u$/$1v/" })
-local d1 = derive:decode_exact("jv")
-local d2 = derive:decode_exact("ju")
-ok(#d1 == 1 and d1[1] == "ju", "derive 新编码")
-ok(#d2 == 1 and d2[1] == "ju", "derive 保留原编码")
+local derive = I.build_codec(store, { "derive/^([jqxy])u([1-5])$/$1v$2/" })
+local d1 = derive:decode_exact("jv4")
+local d2 = derive:decode_exact("ju4")
+ok(#d1 == 1 and d1[1] == "ju4", "derive 新编码")
+ok(#d2 == 1 and d2[1] == "ju4", "derive 保留原编码")
 
 local fuzzy = I.build_codec(store, { "fuzz/^zh/z/" })
-local fz = fuzzy:decode_exact("za")
+local fz = fuzzy:decode_exact("za1")
 local has_zha = false
-for _, py in ipairs(fz) do if py == "zha" then has_zha = true end end
+for _, py in ipairs(fz) do if py == "zha1" then has_zha = true end end
 ok(has_zha, "fuzz 生成模糊编码")
 
 local fake = { valid_pinyins = { ["abc"] = true }, num_chars = 0 }
@@ -119,36 +120,52 @@ ok(#ro == 1 and ro[1] == "abc", "reorder 重排")
 local erase = I.build_codec(fake, { "erase/^abc$/" })
 ok(#erase:decode_exact("abc") == 0, "erase 删除整条编码")
 
-local kou_chars = chars(I.get_pinyin_candidates(store, "kou", 0))
-ok(contains(kou_chars, "口"), "标准拼音候选 口")
+local kou_chars = chars(I.get_pinyin_candidates(store, "kou3", 0))
+ok(contains(kou_chars, "口"), "带调标准拼音候选 kou3 含 口")
+local de_chars = chars(I.get_pinyin_candidates(store, "de5", 0))
+ok(contains(de_chars, "的"), "轻声 de5 候选含 的")
+ok(#full:decode_exact("mu") == 0, "默认 codec 不接受无调码 mu")
+local mu4_exact = full:decode_exact("mu4")
+ok(#mu4_exact == 1 and mu4_exact[1] == "mu4", "带调精确解码 mu4")
+local mu_prefix = full:decode_prefix("mu")
+local has_mu3, has_mu4 = false, false
+for _, py in ipairs(mu_prefix) do
+  if py == "mu3" then has_mu3 = true end
+  if py == "mu4" then has_mu4 = true end
+end
+ok(has_mu3 and has_mu4, "前缀 mu 展开带调音节")
 
-local mukz_tokens = flypy:segment("mukz")
-ok(#mukz_tokens == 2 and mukz_tokens[1] == "mu" and mukz_tokens[2] == "kou",
+local mukz_tokens = flypy:segment("mu4kz3")
+ok(#mukz_tokens == 2 and mukz_tokens[1] == "mu4" and mukz_tokens[2] == "kou3",
    "flypy 多音节解码")
-local kz_chars = chars(I.get_component_candidates(store, "kz", flypy, 0))
-ok(contains(kz_chars, "口"), "flypy 输入码 kz 候选包含 口")
-local mn_chars = chars(I.get_component_candidates(store, "mn'", flypy, 0))
-ok(contains(mn_chars, "妙"), "flypy 输入码 mn 候选包含 妙")
+local kz_chars = chars(I.get_component_candidates(store, "kz3", flypy, 0))
+ok(contains(kz_chars, "口"), "flypy 输入码 kz3 候选包含 口")
+local mn_chars = chars(I.get_component_candidates(store, "mn4'", flypy, 0))
+ok(contains(mn_chars, "妙"), "flypy 输入码 mn4 候选包含 妙")
 
-local pending = I.parse_pending_components(store, "mukou", full)
-ok(pending.valid and #pending.tokens == 2, "pending 多音节解析")
+local pending = I.parse_pending_components(store, "mu4kou3", full)
+ok(pending.valid and #pending.tokens == 2, "pending 多音节带调解析")
 
 local function first_component(code)
   local ids = I.get_component_candidates(store, code, full, 20)
   return chars(ids), ids
 end
-local mu_chars = first_component("mu")
-ok(contains(mu_chars, "木") and contains(mu_chars, "目") and contains(mu_chars, "母"),
-   "mu 部件候选")
+local mu4_chars = first_component("mu4")
+local mu3_chars = first_component("mu3")
+ok(contains(mu4_chars, "木") and contains(mu4_chars, "目")
+   and not contains(mu4_chars, "母"), "mu4 部件候选")
+ok(contains(mu3_chars, "母") and not contains(mu3_chars, "木"),
+   "mu3 部件候选")
 
-ok(store.version == 5 or store.version == 4, "数据版本为 IDS5 v5 / IDS4 v4")
-local sha_ids = I.get_component_candidates(store, "sha", full, 0)
+ok(store.version == 6, "数据版本为 IDS5 v6")
+local sha_ids = I.get_component_candidates(store, "sha1", full, 0)
 local sha_chars = chars(sha_ids)
-ok(#sha_ids > 100, "sha 候选数量 > 100")
-ok(contains(sha_chars, "啥") and contains(sha_chars, "砂")
-   and contains(sha_chars, "鲨") and contains(sha_chars, "纱"),
-   "sha 包含 啥/砂/鲨/纱")
-ok(contains(sha_chars, "挲"), "sha 包含异读 挲")
+ok(#sha_ids > 50, "sha1 候选数量 > 50")
+ok(contains(sha_chars, "砂") and contains(sha_chars, "鲨")
+   and contains(sha_chars, "纱"), "sha1 包含 砂/鲨/纱")
+ok(contains(sha_chars, "挲"), "sha1 包含异读 挲")
+local sha4_chars = chars(I.get_component_candidates(store, "sha4", full, 0))
+ok(contains(sha4_chars, "啥"), "sha4 包含 啥")
 local sh_prefix = I.get_component_candidates(store, "sh", full, 10)
 ok(#sh_prefix == 10, "前缀候选保留上限")
 
@@ -160,56 +177,57 @@ local function search(q, codec)
   return I.search_components(store, q, 60, codec or full, nil)
 end
 
-local kouhao = search("kouhao")
-ok(#kouhao > 0, "I kouhao 非空")
-ok(contains(chars(kouhao), "號"), "I kouhao 包含 號")
-ok(utf8.char(store:cp_of_id(search("mumumu")[1])) == "森", "I mumumu 首选 森")
-local mu_ids = search("mu")
-ok(index_of(mu_ids, "木") == 1 and index_of(mu_ids, "目") == 2
-   and index_of(mu_ids, "母") == 3, "I mu 优先部件 木/目/母")
+local kouhao = search("kou3hao4")
+ok(#kouhao > 0, "I kou3hao4 非空")
+ok(contains(chars(kouhao), "號"), "I kou3hao4 包含 號")
+ok(utf8.char(store:cp_of_id(search("mu4mu4mu4")[1])) == "森", "I mu4mu4mu4 首选 森")
+local mu_ids = search("mu4")
+ok(index_of(mu_ids, "木") == 1 and index_of(mu_ids, "目") == 2,
+   "I mu4 优先部件 木/目")
 local mu_wood = index_of(mu_ids, "木")
 local mu_he = index_of(mu_ids, "禾")
 ok(mu_wood ~= nil and mu_he ~= nil and mu_wood < mu_he,
-   "I mu 部件排在合体字前")
-local dingkou_ids = search("dingkou")
-ok(utf8.char(store:cp_of_id(dingkou_ids[1])) == "可", "I dingkou 首选 可")
+   "I mu4 部件排在合体字前")
+ok(utf8.char(store:cp_of_id(search("mu3")[1])) == "母", "I mu3 首选 母")
+local dingkou_ids = search("ding1kou3")
+ok(utf8.char(store:cp_of_id(dingkou_ids[1])) == "可", "I ding1kou3 首选 可")
 local dingkou_ke = index_of(dingkou_ids, "可")
 local dingkou_ding = index_of(dingkou_ids, "叮")
 ok(dingkou_ke ~= nil and dingkou_ding ~= nil and dingkou_ke < dingkou_ding,
-   "I dingkou 顺序完全匹配优先")
-ok(utf8.char(store:cp_of_id(search("kz", flypy)[1])) == "口",
-   "I flypy kz 优先部件 口")
-ok(contains(chars(search("shuigong")), "江"), "I shuigong 包含 江")
-ok(contains(chars(search("bibi")), "比"), "I bibi 包含 比")
-ok(utf8.char(store:cp_of_id(search("huohuohuohuo")[1])) == "燚",
-   "I huohuohuohuo 首选 燚")
-ok(utf8.char(store:cp_of_id(search("huohuohuo")[1])) == "焱",
-   "I huohuohuo 首选 焱")
-local shuis = search("shuishuishui")
+   "I ding1kou3 顺序完全匹配优先")
+ok(utf8.char(store:cp_of_id(search("kz3", flypy)[1])) == "口",
+   "I flypy kz3 优先部件 口")
+ok(contains(chars(search("shui3gong1")), "江"), "I shui3gong1 包含 江")
+ok(contains(chars(search("bi3bi3")), "比"), "I bi3bi3 包含 比")
+ok(utf8.char(store:cp_of_id(search("huo3huo3huo3huo3")[1])) == "燚",
+   "I huo3huo3huo3huo3 首选 燚")
+ok(utf8.char(store:cp_of_id(search("huo3huo3huo3")[1])) == "焱",
+   "I huo3huo3huo3 首选 焱")
+local shuis = search("shui3shui3shui3")
 local miao_index = index_of(shuis, "淼")
-ok(miao_index ~= nil and miao_index <= 2, "I shuishuishui 淼 进入前二")
-local binghuohuo = search("binghuohuo")
+ok(miao_index ~= nil and miao_index <= 2, "I shui3shui3shui3 淼 进入前二")
+local binghuohuo = search("bing4huo3huo3")
 ok(utf8.char(store:cp_of_id(binghuohuo[1])) == "痰",
-   "I binghuohuo 首选 痰")
-local flypy_bkhoho = search("bkhoho", flypy)
+   "I bing4huo3huo3 首选 痰")
+local flypy_bkhoho = search("bk4ho3ho3", flypy)
 ok(utf8.char(store:cp_of_id(flypy_bkhoho[1])) == "痰",
-   "I flypy bkhoho 首选 痰")
-ok(utf8.char(store:cp_of_id(search("bingyan")[1])) == "痰",
-   "I bingyan 首选 痰")
-ok(utf8.char(store:cp_of_id(search("bkyj", flypy)[1])) == "痰",
-   "I flypy bkyj 首选 痰")
-ok(utf8.char(store:cp_of_id(search("yjhoho", flypy)[1])) == "谈",
-   "I flypy yjhoho 首选 谈")
-local yanwu_pos = index_of(search("yanwu"), "误")
-ok(yanwu_pos ~= nil and yanwu_pos <= 5, "I yanwu 误 进入前五")
-ok(utf8.char(store:cp_of_id(search("yi")[1])) == "一", "I yi 首选 一")
-ok(utf8.char(store:cp_of_id(search("bing")[1])) == "疒", "I bing 首选 疒")
-ok(utf8.char(store:cp_of_id(search("huoyue")[1])) == "烁", "I huoyue 首选 烁")
+   "I flypy bk4ho3ho3 首选 痰")
+ok(utf8.char(store:cp_of_id(search("bing4yan2")[1])) == "痰",
+   "I bing4yan2 首选 痰")
+ok(utf8.char(store:cp_of_id(search("bk4yj2", flypy)[1])) == "痰",
+   "I flypy bk4yj2 首选 痰")
+ok(utf8.char(store:cp_of_id(search("yj2ho3ho3", flypy)[1])) == "谈",
+   "I flypy yj2ho3ho3 首选 谈")
+local yanwu_pos = index_of(search("yan2wu2"), "误")
+ok(yanwu_pos ~= nil and yanwu_pos <= 5, "I yan2wu2 误 进入前五")
+ok(utf8.char(store:cp_of_id(search("yi1")[1])) == "一", "I yi1 首选 一")
+ok(utf8.char(store:cp_of_id(search("bing4")[1])) == "疒", "I bing4 首选 疒")
+ok(utf8.char(store:cp_of_id(search("huo3le4")[1])) == "烁", "I huo3le4 首选 烁")
 ok(#search("m") > 0, "I 前缀 m 非空")
 ok(#search("sh") > 0, "I 前缀 sh 非空")
 ok(#search("木口") == 0, "I 模式不支持汉字部件输入")
-ok(#search("kzhc", flypy) > 0, "I flypy kzhc 非空")
-ok(#search("kouhao", flypy) == 0, "I flypy 严格拒绝全拼")
+ok(#search("kz3hc4", flypy) > 0, "I flypy kz3hc4 非空")
+ok(#search("kou3hao4", flypy) == 0, "I flypy 严格拒绝全拼")
 ok(#search("kz", flypy) > 0, "I flypy 前缀 kz 非空")
 
 local bi_tokens = { store:find_token("匕"), store:find_token("匕") }
@@ -371,9 +389,9 @@ ok(#yu_variants >= 2, "芋 有多个异体字")
 
 -- O 模式部件编码委托普通 translator
 local pending_cfg = { variant_trigger = "/" }
-ok(I.is_component_code_pending("mu", pending_cfg), "O mu 委托 translator")
-ok(I.is_component_code_pending("mukou", pending_cfg),
-   "O mukou 委托 translator")
+ok(I.is_component_code_pending("mu4", pending_cfg), "O mu4 委托 translator")
+ok(I.is_component_code_pending("mu4kou3", pending_cfg),
+   "O mu4kou3 委托 translator")
 ok(I.is_component_code_pending("niRX", pending_cfg),
    "O niRX 委托 translator")
 ok(not I.is_component_code_pending("木木", pending_cfg),
@@ -398,13 +416,13 @@ ok(not I.shorten_last_component_char(layer),
    "component/code 不一致时不逐字回退")
 
 -- 部件顺序与连续子树约束回归测试
-local siyan_ids = search("siyan")
+local siyan_ids = search("si1yan2")
 local siyan_46d0 = index_of(siyan_ids, "䛐")
 local siyan_5b4c = index_of(siyan_ids, "孌")
 local siyan_9fbb = index_of(siyan_ids, "龻")
 ok(siyan_46d0 ~= nil and (siyan_5b4c == nil or siyan_46d0 < siyan_5b4c)
    and (siyan_9fbb == nil or siyan_46d0 < siyan_9fbb),
-   "I siyan 精确正序 䛐 排在跨结构拼合 孌/龻 之前")
+   "I si1yan2 精确正序 䛐 排在跨结构拼合 孌/龻 之前")
 
 local mu_kou = hybrid({ "木", "口" })
 local mk_zhi = index_of(mu_kou, "枳")
@@ -426,14 +444,14 @@ ok(utf8.char(store:cp_of_id(ren_mu_kou[1])) == "保",
    "O 人木口 常见基本字首选 保")
 
 -- 𰁜 -> 亦 归一化（蛮/变/恋 等常用字可正常用“亦/yi”检出）
-ok(utf8.char(store:cp_of_id(search("yichong")[1])) == "蛮",
-   "I yichong 首选 蛮")
+ok(utf8.char(store:cp_of_id(search("yi4chong2")[1])) == "蛮",
+   "I yi4chong2 首选 蛮")
 ok(utf8.char(store:cp_of_id(hybrid({ "亦", "虫" })[1])) == "蛮",
    "O 亦虫 首选 蛮")
-local yiyou_pos = index_of(search("yiyou"), "变")
-ok(yiyou_pos ~= nil and yiyou_pos <= 5, "I yiyou 前排包含 变")
-ok(utf8.char(store:cp_of_id(search("yixin")[1])) == "恋",
-   "I yixin 首选 恋")
+local yiyou_pos = index_of(search("yi4you4"), "变")
+ok(yiyou_pos ~= nil and yiyou_pos <= 5, "I yi4you4 前排包含 变")
+ok(utf8.char(store:cp_of_id(search("yi4xin1")[1])) == "恋",
+   "I yi4xin1 首选 恋")
 
 ok(store.id_sorted_by_freq == true, "IDS 头部标志启用按频降序 id")
 local mono_ok = true
@@ -467,7 +485,7 @@ ok(I.load_config({}).max_results == 150, "Lua 默认 max_results 为 150")
 ok(#(store:alt_trees(store:id_of_cp(utf8.codepoint("束")))) >= 1,
    "束 存在 ALT_TREES 兼容拆法")
 
-local mukz_150 = I.search_components(store, "mukz", 150, flypy, nil)
+local mukz_150 = I.search_components(store, "mu4kz3", 150, flypy, nil)
 local pos_xing = index_of(mukz_150, "杏")
 local pos_dai = index_of(mukz_150, "呆")
 local pos_shu = index_of(mukz_150, "束")
@@ -475,12 +493,12 @@ local pos_exta = index_of(mukz_150, "㕲")
 ok(pos_shu ~= nil and pos_xing ~= nil and pos_dai ~= nil
    and pos_xing < pos_shu and pos_dai < pos_shu
    and (pos_exta == nil or pos_shu < pos_exta),
-   "I flypy mukz 兼容拆法 束 排在基本区主拆法 杏/呆 后且先于扩A 㕲")
+   "I flypy mu4kz3 兼容拆法 束 排在基本区主拆法 杏/呆 后且先于扩A 㕲")
 
-local ldp_pos = index_of(I.search_components(store, "ldqryu", 150, flypy, nil), "𩻜")
-ok(ldp_pos ~= nil and ldp_pos <= 3, "K ldqryu (Ildqryu) 𩻜排名前3")
-local jmjmjm_chars = chars(I.search_components(store, "jmjmjm", 150, flypy, nil))
-ok(contains(jmjmjm_chars, "𧢞"), "K jmjmjm (Ijmjmjm) 检出 U+2789E (𧢞)")
+local ldp_pos = index_of(I.search_components(store, "ld2qr3yu2", 150, flypy, nil), "𩻜")
+ok(ldp_pos ~= nil and ldp_pos <= 3, "K ld2qr3yu2 (Ild2qr3yu2) 𩻜排名前3")
+local jmjmjm_chars = chars(I.search_components(store, "jm1jm4jm4", 150, flypy, nil))
+ok(contains(jmjmjm_chars, "𧢞"), "K jm1jm4jm4 (Ijm1jm4jm4) 检出 U+2789E (𧢞)")
 
 local omk = I.search_hybrid(store, { "木", "口" }, full, 150, nil)
 local omk_shu = index_of(omk, "束")
@@ -488,13 +506,51 @@ local omk_xing = index_of(omk, "杏")
 ok(omk_shu ~= nil and omk_xing ~= nil and omk_xing < omk_shu and omk_shu <= 20,
    "O 木口 兼容拆法 束 进入前排精确层且位于主拆法 杏 之后")
 
-local kzhc_150 = I.search_components(store, "kzhc", 150, flypy, nil)
+local kzhc_150 = I.search_components(store, "kz3hc4", 150, flypy, nil)
 local pos_kzhc = index_of(kzhc_150, "𡀱")
 local pos_hao = index_of(kzhc_150, "號")
 ok(pos_kzhc ~= nil and pos_hao ~= nil and pos_kzhc < pos_hao,
-   "I flypy kzhc 兼容拆法 𡀱 排在超集 號 之前")
+   "I flypy kz3hc4 兼容拆法 𡀱 排在超集 號 之前")
 
-local uiui = I.search_components(store, "uiyi", 150, flypy, nil)
-ok(#uiui > 60 and #uiui <= 150, "高碰撞 2 音节 I uiyi 在 150 上限下可输出超过 60 个候选")
+local uiui = I.search_components(store, "ui3yi1", 150, flypy, nil)
+ok(#uiui > 60 and #uiui <= 150, "高碰撞 2 音节 I ui3yi1 在 150 上限下可输出超过 60 个候选")
+
+-- 带调拼音：显式去声调可恢复无调输入。
+local toneless = I.build_codec(store, { "xform/[1-5]$//" })
+local toneless_mu = toneless:decode_exact("mu")
+ok(#toneless_mu >= 3 and toneless_mu[1] == "mu2",
+   "去声调规则把 mu 展开到多个带调音节")
+local toneless_seg = toneless:segment("mu")
+ok(#toneless_seg == 1 and toneless_seg[1] == "mu", "去声调规则切分 mu")
+ok(contains(chars(I.get_component_candidates(store, "mu", toneless, 20)), "木"),
+   "去声调规则下部件候选 mu 包含 木")
+
+-- 带调自定义读音：追加、删除均按带调键生效。
+local custom_path = os.tmpname()
+local cf = assert(io.open(custom_path, "w"))
+cf:write("木 mu5\n灬 biao1\n木 -mu3\n")
+cf:close()
+local custom_store = assert(I.Store.load(bin, custom_path))
+os.remove(custom_path)
+local custom_full = I.get_codec(custom_store, { algebra = {} })
+local custom_mu5 = chars(I.search_components(custom_store, "mu5", 60, custom_full, nil))
+ok(contains(custom_mu5, "木"), "custom 追加带调读音 mu5 生效")
+local custom_biao1 = chars(I.search_components(custom_store, "biao1", 60, custom_full, nil))
+ok(contains(custom_biao1, "灬"), "custom 追加带调读音 biao1 生效")
+local custom_mu3 = chars(I.search_components(custom_store, "mu3", 60, custom_full, nil))
+ok(not contains(custom_mu3, "木"), "custom 删除带调读音 -mu3 生效")
+ok(#custom_full:decode_exact("mu4") == 1, "custom 表仍保留带调 codec")
+
+-- 旧版本数据文件被明确拒绝。
+local old_path = os.tmpname()
+local of = assert(io.open(old_path, "wb"))
+of:write("IDS5")
+of:write(string.pack("<H", 5))
+of:write(string.rep("\0", 26))
+of:close()
+local old_store, old_err = I.Store.load(old_path, "")
+os.remove(old_path)
+ok(old_store == nil and tostring(old_err):find("old IDS data", 1, true) ~= nil,
+   "拒绝旧版 IDS5 v5 数据文件")
 
 print(string.format("全部通过：%d 项", passed))

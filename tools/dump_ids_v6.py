@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-dump_ids4.py — IDS4 二进制数据表 (ids_data.bin) 反解与文本导出工具
+dump_ids6.py — IDS5 v6 二进制数据表 (ids_data.bin) 反解与文本导出工具
 """
 
 import sys
@@ -23,7 +23,7 @@ SECTION_NAMES = {
 }
 
 
-def dump_ids4(bin_path, output_path=None, sample_count=None):
+def dump_ids6(bin_path, output_path=None, sample_count=None):
     if not os.path.exists(bin_path):
         print(f"Error: {bin_path} does not exist.")
         return
@@ -34,10 +34,10 @@ def dump_ids4(bin_path, output_path=None, sample_count=None):
     header = blob[:32]
     magic, ver, flags, max_cp, num_chars, num_keys, num_sec = struct.unpack(
         '<4sHHIIII', header[:24])
-    if (magic == b'IDS5' and ver == 5) or (magic == b'IDS4' and ver == 4):
+    if magic == b'IDS5' and ver == 6:
         pass
     else:
-        print(f"Error: Unsupported {magic!r} version {ver}, expected IDS5 v5 or IDS4 v4; "
+        print(f"Error: Unsupported {magic!r} version {ver}, expected IDS5 v6; "
               f"please regenerate ids_data.bin")
         return
 
@@ -85,10 +85,10 @@ def dump_ids4(bin_path, output_path=None, sample_count=None):
         ids = struct.unpack('<' + 'I' * n, blob[p:p + n * 4]) if n else ()
         p += n * 4
         py_entries += n
-        if py == 'sha':
+        if py == 'sha1':
             sha_chars = list(ids)
     print(f"  PY_CHAR: {py_count} pinyin keys, {py_entries} char entries; "
-          f"sha={len(sha_chars)}")
+          f"sha1={len(sha_chars)}")
 
     id2cp_off, _ = sections[2]
     char_off, _ = sections[3]
@@ -185,4 +185,4 @@ if __name__ == '__main__':
     bin_file = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
         data_dir, 'ids_data.bin')
     out_file = sys.argv[2] if len(sys.argv) > 2 else 'ids_data_dumped.txt'
-    dump_ids4(bin_file, out_file)
+    dump_ids6(bin_file, out_file)

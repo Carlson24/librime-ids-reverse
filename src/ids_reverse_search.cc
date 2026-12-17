@@ -14,8 +14,8 @@
 #include <string_view>
 #include <utility>
 
-#include "ids_store.h"
 #include "ids_reverse_input.h"
+#include "ids_store.h"
 #include "ids_text.h"
 
 namespace ids_reverse {
@@ -25,11 +25,12 @@ namespace {
 using rime::hash_map;
 using rime::hash_set;
 
-bool IsAsciiAlphaOnly(const std::string& s) {
+bool IsAsciiCodeOnly(const std::string& s) {
   if (s.empty())
     return false;
   for (unsigned char c : s) {
-    if (!std::isalpha(c) || c > 0x7F)
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+          (c >= '1' && c <= '5')))
       return false;
   }
   return true;
@@ -331,7 +332,7 @@ std::vector<PostingRef> KeysForTerm(IdsStore& store,
     if (!keys.empty())
       return keys;
   }
-  if (use_py_post && store.has_py_post() && IsAsciiAlphaOnly(term)) {
+  if (use_py_post && store.has_py_post() && IsAsciiCodeOnly(term)) {
     if (add_py_post(AsciiLower(term)))
       return keys;
   }
@@ -345,7 +346,7 @@ std::vector<PostingRef> KeysForTerm(IdsStore& store,
   uint16_t rt = store.ResolveTerm(term);
   if (rt != kNoToken)
     add_token(rt);
-  if (!keys.empty() || !allow_prefix || !IsAsciiAlphaOnly(term))
+  if (!keys.empty() || !allow_prefix || !IsAsciiCodeOnly(term))
     return keys;
   // I 模式前缀码：term 是编码前缀时，优先用 PY_POST 折叠前缀音节。
   hash_set<uint16_t> expanded;
@@ -395,9 +396,8 @@ std::vector<uint32_t> IntersectPostings(
   for (size_t i = 0; i < terms.size(); ++i) {
     TermKeys tk;
     hash_set<const KeyEntry*> seen_keys;
-    for (const PostingRef& pr :
-         KeysForTerm(store, terms[i], counts[i], codec, allow_prefix,
-                     use_py_post)) {
+    for (const PostingRef& pr : KeysForTerm(store, terms[i], counts[i], codec,
+                                            allow_prefix, use_py_post)) {
       if (!seen_keys.insert(pr.entry).second)
         continue;
       if (!pr.entry || pr.entry->full_cnt == 0)
@@ -418,7 +418,8 @@ std::vector<uint32_t> IntersectPostings(
 
   if (seed_size > 64 || any_multi_large) {
     // 大集合或前缀多 entry 项按 64-bit 位图按字与运算；当 id 按 (-freq, cp)
-    // 预排序时直接叠加 disabled_blocks / exclude 位图并在凑满 keep_k 后提前停止。
+    // 预排序时直接叠加 disabled_blocks / exclude 位图并在凑满 keep_k
+    // 后提前停止。
     const uint32_t words = store.word_count();
     const uint32_t nchars = store.num_chars();
     const bool early_stop = store.id_sorted_by_freq() && keep_k > 0;
@@ -502,38 +503,41 @@ std::vector<uint32_t> IntersectPostings(
     for (size_t i = 0; i < term_keys.size(); ++i)
       std::fill(cursor[i].begin(), cursor[i].end(), 0);
 
-    store.ForEachFull(*se.entry, [&](uint32_t id) {
-      if (need_dedup && !seed_seen.insert(id).second)
-        return true;
+    store.ForEachFull(
+        *se.entry,
+        [&](uint32_t id) {
+          if (need_dedup && !seed_seen.insert(id).second)
+            return true;
 
-      for (size_t i = 0; i < term_keys.size(); ++i) {
-        if (i == seed_index)
-          continue;
-        bool matched = false;
-        const auto& entries = term_keys[i].entries;
-        for (size_t j = 0; j < entries.size(); ++j) {
-          const PostingRef& other = entries[j];
-          if (other.entry->kind == 0) {
-            const uint32_t* a = store.FullIds(*other.entry, other.base);
-            uint32_t& p = cursor[i][j];
-            while (p < other.entry->full_cnt && a[p] < id)
-              ++p;
-            if (p < other.entry->full_cnt && a[p] == id) {
-              matched = true;
-              break;
+          for (size_t i = 0; i < term_keys.size(); ++i) {
+            if (i == seed_index)
+              continue;
+            bool matched = false;
+            const auto& entries = term_keys[i].entries;
+            for (size_t j = 0; j < entries.size(); ++j) {
+              const PostingRef& other = entries[j];
+              if (other.entry->kind == 0) {
+                const uint32_t* a = store.FullIds(*other.entry, other.base);
+                uint32_t& p = cursor[i][j];
+                while (p < other.entry->full_cnt && a[p] < id)
+                  ++p;
+                if (p < other.entry->full_cnt && a[p] == id) {
+                  matched = true;
+                  break;
+                }
+              } else if (store.FullContains(*other.entry, id, other.base)) {
+                matched = true;
+                break;
+              }
             }
-          } else if (store.FullContains(*other.entry, id, other.base)) {
-            matched = true;
-            break;
+            if (!matched)
+              return true;
           }
-        }
-        if (!matched)
-          return true;
-      }
 
-      result.push_back(id);
-      return true;
-    }, se.base);
+          result.push_back(id);
+          return true;
+        },
+        se.base);
   }
 
   return result;
@@ -656,9 +660,9 @@ std::vector<uint32_t> RankWithScorer(
     else if (sc < kExactBase + blk_bonus && alt_exact_ids &&
              alt_exact_ids->count(id))
       sc = BoostAltExactStructureScore(sc, blk);
-    int literal_hits =
-        literal.needed ? LiteralHits(store, id, literal, literal_cache, &literal_buf)
-                       : 0;
+    int literal_hits = literal.needed ? LiteralHits(store, id, literal,
+                                                    literal_cache, &literal_buf)
+                                      : 0;
     if (!single_term && literal_hits > 0) {
       int capped = std::min(literal_hits, 4);
       sc += static_cast<int64_t>(capped) * 1500000;
@@ -856,8 +860,8 @@ int64_t EvalHybridTokenPair(IdsStore& store,
         sup ? 800000 : 0, sup ? 600000 : 0, sup ? 400000 : 0);
   }
 
-  return FinalizeCandidateScore(
-      store, id, satisfied ? 0 : missing_count, extra_count, ordered_bonus);
+  return FinalizeCandidateScore(store, id, satisfied ? 0 : missing_count,
+                                extra_count, ordered_bonus);
 }
 
 int64_t ScoreHybridTokens(IdsStore& store,
@@ -927,13 +931,13 @@ int64_t EvalHybridStringPair(IdsStore& store,
       sup ? 650000 : 0, sup ? 450000 : 0);
   if (ordered_bonus == 0) {
     ordered_bonus = SequenceOrderBonus(
-        user_atomic_seq.data(), user_atomic_seq.size(),
-        cand_atomic_list.data(), cand_atomic_list.size(), ident_str, 1500000,
-        800000, sup ? 800000 : 0, sup ? 600000 : 0, sup ? 400000 : 0);
+        user_atomic_seq.data(), user_atomic_seq.size(), cand_atomic_list.data(),
+        cand_atomic_list.size(), ident_str, 1500000, 800000, sup ? 800000 : 0,
+        sup ? 600000 : 0, sup ? 400000 : 0);
   }
 
-  return FinalizeCandidateScore(
-      store, id, satisfied ? 0 : missing_count, extra_count, ordered_bonus);
+  return FinalizeCandidateScore(store, id, satisfied ? 0 : missing_count,
+                                extra_count, ordered_bonus);
 }
 
 int64_t ScoreHybridStrings(
@@ -950,8 +954,9 @@ int64_t ScoreHybridStrings(
   std::vector<std::string> cand_atomic_list =
       AtomicDecomposition(store, ch, cache, 0);
 
-  int64_t best = EvalHybridStringPair(store, id, cand_leaves, cand_atomic_list,
-                                      normalized, user_atomics, user_atomic_seq);
+  int64_t best =
+      EvalHybridStringPair(store, id, cand_leaves, cand_atomic_list, normalized,
+                           user_atomics, user_atomic_seq);
   int64_t blk_bonus = ExactBlockBonus(store.Hot(id).block);
   if (best < kExactBase + blk_bonus && (is_alt_exact || best < 20000000)) {
     store.ForEachAltTree(id, [&](const uint16_t* alt_leaves, uint16_t alt_ln,
@@ -1192,7 +1197,8 @@ ExcludeEntries BuildExcludeEntries(IdsStore& store,
   };
 
   for (const auto& term : excludes) {
-    for (const PostingRef& pr : KeysForTerm(store, term, 1, codec, false, true)) {
+    for (const PostingRef& pr :
+         KeysForTerm(store, term, 1, codec, false, true)) {
       if (!seen_keys.insert(pr.entry).second)
         continue;
       out.postings.push_back(pr);
@@ -1265,7 +1271,7 @@ std::vector<uint16_t> ExpandTermTokens(IdsStore& store,
       out.push_back(t);
   };
 
-  if (pinyin_terms && IsAsciiAlphaOnly(term)) {
+  if (pinyin_terms && IsAsciiCodeOnly(term)) {
     auto it = store.py_map().find(AsciiLower(term));
     if (it == store.py_map().end())
       return out;
@@ -1364,7 +1370,8 @@ void CollectExactStructures(IdsStore& store,
       hit_ids.clear();
       alt_hits.clear();
       store.LookupSortedLeafStructure(want.data(), want.size(), &hit_ids,
-                                      &got_buf, alt_exact ? &alt_hits : nullptr);
+                                      &got_buf,
+                                      alt_exact ? &alt_hits : nullptr);
       for (uint32_t id : hit_ids) {
         if (exact_seen.insert(id).second)
           exact->push_back(id);
@@ -1474,7 +1481,7 @@ std::vector<uint16_t> ExpandPinyinRankTokens(IdsStore& store,
     if (out.size() < cap && seen.insert(t).second)
       out.push_back(t);
   };
-  if (!IsAsciiAlphaOnly(term))
+  if (!IsAsciiCodeOnly(term))
     return out;
   const std::string lower = AsciiLower(term);
   auto it = store.py_map().find(lower);
@@ -1726,8 +1733,7 @@ int64_t EvalPinyinPicks(IdsStore& store,
         sc->chosen.data(), sc->chosen.size(), sc->rep.data(), sc->rep.size(),
         [](uint16_t t) { return t; }, top ? 2000000 : 1500000,
         top ? 1000000 : 800000, sup ? (top ? 850000 : 800000) : 0,
-        sup ? (top ? 650000 : 600000) : 0,
-        sup ? (top ? 450000 : 400000) : 0);
+        sup ? (top ? 650000 : 600000) : 0, sup ? (top ? 450000 : 400000) : 0);
   }
   *out_missing = missing;
   return FinalizeCandidateScore(store, id, missing, extra, ordered_bonus);
@@ -1872,11 +1878,12 @@ int64_t ScorePinyinCandidate(IdsStore& store,
               break;
             }
           }
-          // 多原子部件必须在候选字前序原子序列中呈连续子树切片，防止跨结构硬凑（如 龻/孌 误凑 絲+娮）。
+          // 多原子部件必须在候选字前序原子序列中呈连续子树切片，防止跨结构硬凑（如
+          // 龻/孌 误凑 絲+娮）。
           if (fit && alt.atoms.size() >= 2) {
-            fit = ContainsContiguousSlice(
-                sc->rep.data(), sc->rep.size(), alt.atoms.data(),
-                alt.atoms.size(), [](uint16_t t) { return t; });
+            fit = ContainsContiguousSlice(sc->rep.data(), sc->rep.size(),
+                                          alt.atoms.data(), alt.atoms.size(),
+                                          [](uint16_t t) { return t; });
           }
           if (fit) {
             sc->sig_stamp[alt.sig_id] = st;
@@ -1906,7 +1913,8 @@ int64_t ScorePinyinCandidate(IdsStore& store,
             const PinyinAlt& alt = group.alts[alt_idx];
             int overlap = 0;
             for (const auto& kv : alt.uniq_counts) {
-              int have = kv.token < sc->counts.size() ? sc->counts[kv.token] : 0;
+              int have =
+                  kv.token < sc->counts.size() ? sc->counts[kv.token] : 0;
               overlap += std::min(kv.count, have);
             }
             size_t sz = alt.atoms.size();
@@ -1997,12 +2005,13 @@ std::vector<uint32_t> RankHybridPinyin(
       score_limit,
       [&](uint32_t id) {
         bool prune_miss = allow_miss_prune && zero_miss_count >= zero_miss_cap;
-        int64_t top_score = ScorePinyinCandidate(
-            store, id, unique_groups, term_to_group, true, &scratch, prune_miss);
+        int64_t top_score =
+            ScorePinyinCandidate(store, id, unique_groups, term_to_group, true,
+                                 &scratch, prune_miss);
         bool atom_prune = prune_miss || (top_score >= 20000000);
-        int64_t atom_score = ScorePinyinCandidate(store, id, unique_groups,
-                                                  term_to_group, false,
-                                                  &scratch, atom_prune);
+        int64_t atom_score =
+            ScorePinyinCandidate(store, id, unique_groups, term_to_group, false,
+                                 &scratch, atom_prune);
         int64_t sc = std::max(top_score, atom_score);
         int64_t blk_bonus = ExactBlockBonus(store.Hot(id).block);
         bool primary_exact = sc >= kExactBase + blk_bonus;
@@ -2039,7 +2048,7 @@ std::vector<uint32_t> CollectComponentFront(
     const std::vector<std::string>& normalized,
     const rime::hash_set<int>* disabled_blocks) {
   std::vector<uint32_t> out;
-  if (normalized.size() != 1 || !IsAsciiAlphaOnly(normalized[0]))
+  if (normalized.size() != 1 || !IsAsciiCodeOnly(normalized[0]))
     return out;
 
   auto it = store.py_map().find(AsciiLower(normalized[0]));
@@ -2133,14 +2142,17 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
       const PostingRef& pr = entries[0];
       if (use_freq_full || pr.entry->head_cnt == 0) {
         cands.reserve(keep_k);
-        store.ForEachFull(*pr.entry, [&](uint32_t id) {
-          if (!is_blocked(id)) {
-            cands.push_back(id);
-            if (cands.size() >= keep_k)
-              return false;
-          }
-          return true;
-        }, pr.base);
+        store.ForEachFull(
+            *pr.entry,
+            [&](uint32_t id) {
+              if (!is_blocked(id)) {
+                cands.push_back(id);
+                if (cands.size() >= keep_k)
+                  return false;
+              }
+              return true;
+            },
+            pr.base);
         pre_filtered = use_freq_full;
       } else {
         const uint32_t* head = store.HeadIds(*pr.entry);
@@ -2153,14 +2165,17 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
         const size_t per_entry_cap = std::max<size_t>(cap / entries.size(), 64);
         for (const PostingRef& pr : entries) {
           size_t taken = 0;
-          store.ForEachFull(*pr.entry, [&](uint32_t id) {
-            if (!is_blocked(id) && seen.insert(id).second) {
-              cands.push_back(id);
-              if (++taken >= per_entry_cap)
-                return false;
-            }
-            return true;
-          }, pr.base);
+          store.ForEachFull(
+              *pr.entry,
+              [&](uint32_t id) {
+                if (!is_blocked(id) && seen.insert(id).second) {
+                  cands.push_back(id);
+                  if (++taken >= per_entry_cap)
+                    return false;
+                }
+                return true;
+              },
+              pr.base);
         }
         std::sort(cands.begin(), cands.end());
         if (cands.size() > keep_k)
@@ -2229,13 +2244,13 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
   }
   if (!pre_filtered) {
     if (disabled_blocks) {
-      cands.erase(std::remove_if(cands.begin(), cands.end(),
-                                 [&](uint32_t id) {
-                                   return disabled_blocks->count(
-                                              static_cast<int>(
-                                                  store.Hot(id).block)) > 0;
-                                 }),
-                  cands.end());
+      cands.erase(
+          std::remove_if(cands.begin(), cands.end(),
+                         [&](uint32_t id) {
+                           return disabled_blocks->count(static_cast<int>(
+                                      store.Hot(id).block)) > 0;
+                         }),
+          cands.end());
     }
     RemoveExcluded(store, exclude_entries, &cands);
     if (order.size() >= 2 && cands.size() > keep_k) {
@@ -2276,12 +2291,13 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
   }
   auto filter_and_exclude = [&](std::vector<uint32_t>* vec) {
     if (disabled_blocks) {
-      vec->erase(std::remove_if(vec->begin(), vec->end(),
-                                [&](uint32_t id) {
-                                  return disabled_blocks->count(static_cast<int>(
-                                             store.Hot(id).block)) > 0;
-                                }),
-                 vec->end());
+      vec->erase(
+          std::remove_if(vec->begin(), vec->end(),
+                         [&](uint32_t id) {
+                           return disabled_blocks->count(static_cast<int>(
+                                      store.Hot(id).block)) > 0;
+                         }),
+          vec->end());
     }
     RemoveExcluded(store, exclude_entries, vec);
   };
@@ -2439,7 +2455,7 @@ bool ExpandRpnOperand(IdsStore& store,
   if (s.empty())
     return false;
 
-  if (IsAsciiAlphaOnly(s)) {
+  if (IsAsciiCodeOnly(s)) {
     std::string item = NormalizeAlgebraItem(store, s, codec);
     if (item.empty())
       return false;
@@ -2642,7 +2658,7 @@ std::vector<uint32_t> GetPinyinCandidates(IdsStore& store,
     return it->second;
   }
 
-  // 兼容旧数据（理论上 v4 不允许缺少 PY_CHAR）。
+  // 兼容旧数据（理论上 v6 不允许缺少 PY_CHAR）。
   auto it = store.py_map().find(pinyin);
   if (it == store.py_map().end())
     return {};
@@ -2682,7 +2698,7 @@ std::vector<uint32_t> GetComponentCandidates(IdsStore& store,
   if (code.empty())
     return {};
   code = AsciiLower(code);
-  if (!IsAsciiAlphaOnly(code))
+  if (!IsAsciiCodeOnly(code))
     return {};
 
   // 完整编码优先；否则按编码前缀展开（增量输入）。
@@ -2712,7 +2728,7 @@ std::vector<uint32_t> GetComponentCandidates(IdsStore& store,
         add_id(id);
     }
   } else {
-    // 兼容旧数据（理论上 v4 不允许缺少 PY_CHAR）。
+    // 兼容旧数据（理论上 v6 不允许缺少 PY_CHAR）。
     for (const auto& lookup : lookups) {
       auto it = store.py_map().find(lookup);
       if (it == store.py_map().end())

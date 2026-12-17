@@ -78,7 +78,7 @@ jobs:
             <用户数据目录>/ids_reverse/
 
           C++ 插件会在维护部署时自动生成 build/ids_data.bin。
-          Lua 版仍可从仓库获取 tools/generate_data_v4.py 生成
+          Lua 版仍可从仓库获取 tools/generate_data_v6.py 生成
           （需要 pypinyin==0.55.0）。
 
           文件说明：
@@ -137,7 +137,7 @@ jobs:
         env:
           PYTHONHASHSEED: "0"
         run: |
-          python3 ../tools/generate_data_v4.py
+          python3 ../tools/generate_data_v6.py
 
       - name: Verify IDS data
         working-directory: data
@@ -146,9 +146,9 @@ jobs:
 
           test -s ids_data.bin
 
-          python3 ../tools/dump_ids_v4.py ids_data.bin | tee /tmp/ids_dump.log
+          python3 ../tools/dump_ids_v6.py ids_data.bin | tee /tmp/ids_dump.log
 
-          grep -q "Magic: IDS4 (Version 4)" /tmp/ids_dump.log
+          grep -q "Magic: IDS5 (Version 6)" /tmp/ids_dump.log
           grep -q "LEAF_STRUCT:" /tmp/ids_dump.log
           grep -q "PY_CHAR:" /tmp/ids_dump.log
           if grep -q "Error:" /tmp/ids_dump.log; then
@@ -207,7 +207,7 @@ jobs:
           sources_size_mb=$(awk -v n="$sources_size" 'BEGIN { printf "%.2f", n / 1024 / 1024 }')
 
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          IDS4 数据由 GitHub Actions 自动生成。
+          IDS5 v6 数据由 GitHub Actions 自动生成。
 
           - 提交：\`${{ github.sha }}\`
           - 运行：[${{ github.run_number }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})

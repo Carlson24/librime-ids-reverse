@@ -8,8 +8,8 @@
 #include <string>
 #include <vector>
 
-#include <rime/translator.h>
 #include <rime/translation.h>
+#include <rime/translator.h>
 
 #include "ids_reverse_config.h"
 

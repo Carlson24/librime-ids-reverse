@@ -48,7 +48,7 @@ struct IdsDataBuildResult {
 // 该函数不访问 Rime 单例，便于 CLI 与单元测试直接调用。
 IdsDataBuildResult BuildIdsData(const IdsDataBuildOptions& options);
 
-// 读取 ids_data.bin 头部，判断是否为当前 IDS4 v4 格式。
+// 读取 ids_data.bin 头部，判断是否为当前 IDS5 v6 格式。
 bool IsCurrentIdsDataFile(const fs::path& path);
 
 }  // namespace ids_reverse

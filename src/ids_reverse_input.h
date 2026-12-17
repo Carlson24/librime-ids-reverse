@@ -2,8 +2,8 @@
 // ids_reverse_input.h — 输入编码层（Rime 拼写代数）。
 //
 // 把 `ids_reverse/algebra` 中的 Rime spelling algebra
-// 规则应用到无调全拼音节表， 得到「输入码 →
-// 标准拼音」映射；负责切分、精确查询、前缀查询和术语归一化。
+// 规则应用到带调拼音音节表，得到「输入码 →
+// 标准带调拼音」映射；负责切分、精确查询、前缀查询和术语归一化。
 //
 #ifndef RIME_IDS_REVERSE_IDS_REVERSE_INPUT_H_
 #define RIME_IDS_REVERSE_IDS_REVERSE_INPUT_H_

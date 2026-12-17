@@ -1,4 +1,4 @@
--- ids_reverse/store.lua — IDS4 v4 单文件二进制索引 (`ids_data.bin`) 读取与自定义规则引擎。
+-- ids_reverse/store.lua — IDS5 v6 单文件二进制索引 (`ids_data.bin`) 读取与自定义规则引擎。
 --
 -- 设计要点：
 --   1. 采用 4KB 分页环形缓存与热点节（HOT / LEAVES / ATOMS / LEAF_STRUCT）按需整块加载，
@@ -10,17 +10,17 @@ local function create_store_module(text)
   local M = {}
 
   -- -------------------------------------------------------------------------
-  -- IDS4 v4 节区类型编号
+  -- IDS5 v6 节区类型编号
   -- -------------------------------------------------------------------------
 
   local SEC_CP2ID = 1
   local SEC_ID2CP = 2
   local SEC_HOT = 3
   local SEC_COLD_IDX = 4
-  local SEC_ALTS = 5       -- 保留节（IDS4 v4）
+  local SEC_ALTS = 5       -- 保留节（IDS5 v6）
   local SEC_LEAVES = 6
   local SEC_ATOMS = 7
-  local SEC_COMPSET = 8    -- 保留节（IDS4 v4）
+  local SEC_COMPSET = 8    -- 保留节（IDS5 v6）
   local SEC_COLD = 9
   local SEC_TOKENS = 10
   local SEC_PY = 11
@@ -379,14 +379,14 @@ local function create_store_module(text)
     return ensure_section_blob(self, "leaf_struct_blob", SEC_LEAF_STRUCT)
   end
 
-  --- 打开并解析 IDS4 v4 数据文件，可选应用 `ids_custom.txt`。
+  --- 打开并解析 IDS5 v6 数据文件，可选应用 `ids_custom.txt`。
   function Store.load(path, custom_path)
     local fh, err = io.open(path, "rb")
     if not fh then return nil, err or ("cannot open " .. path) end
     local file_size = fh:seek("end") or 0
     fh:seek("set", 0)
     local hdr = fh:read(32)
-    if not hdr or #hdr < 32 or (hdr:sub(1, 4) ~= "IDS5" and hdr:sub(1, 4) ~= "IDS4") then
+    if not hdr or #hdr < 32 or hdr:sub(1, 4) ~= "IDS5" then
       fh:close()
       return nil, "invalid IDS data file"
     end
@@ -402,7 +402,7 @@ local function create_store_module(text)
 
     local magic, version, flags, max_cp, num_chars, nkeys, nsec =
         string.unpack("<c4HHIIII", hdr, 1)
-    if not ((magic == "IDS5" and version == 5) or (magic == "IDS4" and version == 4)) then
+    if magic ~= "IDS5" or version ~= 6 then
       self:close()
       return nil, "old IDS data (" .. tostring(magic) .. " v" .. tostring(version) ..
                   "), please regenerate ids_data.bin"
@@ -1412,6 +1412,10 @@ local function create_store_module(text)
       end
     end
 
+    local function is_toned_pinyin_key(py)
+      return py ~= nil and py:match("^[a-z]+[1-5]$") ~= nil
+    end
+
     for raw_line in f:lines() do
       local line = raw_line
       local hash = line:find("#", 1, true)
@@ -1428,9 +1432,14 @@ local function create_store_module(text)
           end
         elseif #tokens == 1 and tokens[1]:sub(1, 1) == "-" then
           local del_py = to_lower_ascii(tokens[1]:sub(2))
-          self.py_map[del_py] = nil
-          self.valid_pinyins[del_py] = nil
-          if self.py_post_ranges then self.py_post_ranges[del_py] = nil end
+          if not is_toned_pinyin_key(del_py) then
+            log_error("ids_reverse: custom pinyin must use tone digit 1-5: "
+                      .. tokens[1])
+          else
+            self.py_map[del_py] = nil
+            self.valid_pinyins[del_py] = nil
+            if self.py_post_ranges then self.py_post_ranges[del_py] = nil end
+          end
         elseif #tokens >= 2 then
           local comp = tokens[1]
           local has_del, has_override = false, false
@@ -1444,11 +1453,18 @@ local function create_store_module(text)
               local tok = tokens[k]
               if tok:sub(1, 1) == "-" then
                 local del_py = to_lower_ascii(tok:sub(2))
-                if self.py_post_ranges then self.py_post_ranges[del_py] = nil end
-                local list = self.py_map[del_py]
-                if list then
-                  remove_token_pair(list, comp)
-                  if #list == 0 then self.py_map[del_py] = nil end
+                if not is_toned_pinyin_key(del_py) then
+                  log_error("ids_reverse: custom pinyin must use tone digit "
+                            .. "1-5: " .. tok)
+                else
+                  if self.py_post_ranges then
+                    self.py_post_ranges[del_py] = nil
+                  end
+                  local list = self.py_map[del_py]
+                  if list then
+                    remove_token_pair(list, comp)
+                    if #list == 0 then self.py_map[del_py] = nil end
+                  end
                 end
               end
             end
@@ -1463,7 +1479,12 @@ local function create_store_module(text)
               local tok = tokens[k]
               local py = tok:sub(1, 1) == "=" and tok:sub(2) or tok
               py = to_lower_ascii(py)
-              if py ~= "" then
+              if not is_toned_pinyin_key(py) then
+                if py ~= "" then
+                  log_error("ids_reverse: custom pinyin must use tone digit "
+                            .. "1-5: " .. py)
+                end
+              else
                 self.py_map[py] = self.py_map[py] or {}
                 add_token_pair(self.py_map[py], comp)
                 self.valid_pinyins[py] = true
@@ -1472,7 +1493,10 @@ local function create_store_module(text)
           else
             for k = 2, #tokens do
               local py = to_lower_ascii(tokens[k])
-              if py ~= "" then
+              if not is_toned_pinyin_key(py) then
+                log_error("ids_reverse: custom pinyin must use tone digit "
+                          .. "1-5: " .. tokens[k])
+              else
                 if self.py_post_ranges then self.py_post_ranges[py] = nil end
                 self.py_map[py] = self.py_map[py] or {}
                 add_token_pair(self.py_map[py], comp)
