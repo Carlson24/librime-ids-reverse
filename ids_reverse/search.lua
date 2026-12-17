@@ -220,6 +220,18 @@ local function create_search_module(text, store_mod)
     return canon(s)
   end
 
+  --- I 模式拼音项归一化：无调编码可能映射多个带调拼音时保留原始编码，
+  --- 让后续查询合并所有声调，而不是只取首个拼音。
+  local function normalize_pinyin_term(raw, codec)
+    local s = strip_space(raw)
+    if s == "" then return s end
+    local lower = ascii_lower(s)
+    local decoded = codec:decode_exact(lower)
+    if #decoded == 1 then return canon(decoded[1]) end
+    if #decoded > 1 then return canon(lower) end
+    return canon(s)
+  end
+
   local function top_leaves_by_id(store, id, preserve_glyph)
     local leaves = {}
     if id == INVALID_ID then return leaves end
@@ -454,6 +466,25 @@ local function create_search_module(text, store_mod)
     if pit then
       for _, token in ipairs(pit) do add_token(token) end
       if #keys > 0 then return keys end
+    end
+    -- 无调编码映射到多个带调拼音时，合并所有声调的 postings。
+    if codec and is_ascii_code_only(term) then
+      local decoded = codec:decode_exact(ascii_lower(term))
+      if #decoded > 1 then
+        local handled = false
+        for _, py in ipairs(decoded) do
+          if add_py_post(py) then
+            handled = true
+          else
+            local tokens = store.py_map[py]
+            if tokens then
+              handled = true
+              for _, token in ipairs(tokens) do add_token(token) end
+            end
+          end
+        end
+        if handled then return keys end
+      end
     end
     local rt = store:resolve_term(term)
     if rt ~= nil then add_token(rt) end
@@ -1270,7 +1301,7 @@ local function create_search_module(text, store_mod)
 
   -- 顶层叶子结构多音节全组合采集 ------------------------------------------
 
-  local function expand_term_tokens(store, term, pinyin_terms, limit)
+  local function expand_term_tokens(store, term, pinyin_terms, limit, codec)
     local out, seen = {}, {}
     local function push(t)
       t = store:canon_token(t)
@@ -1280,12 +1311,37 @@ local function create_search_module(text, store_mod)
       end
     end
     if pinyin_terms and is_ascii_code_only(term) then
-      local tokens = store.py_map[ascii_lower(term)]
-      if not tokens then return out end
-      for _, t in ipairs(tokens) do
-        if store:has_post(t) then
-          push(t)
-          if #out >= limit then break end
+      local lower = ascii_lower(term)
+      local tokens = store.py_map[lower]
+      if tokens then
+        for _, t in ipairs(tokens) do
+          if store:has_post(t) then
+            push(t)
+            if #out >= limit then return out end
+          end
+        end
+        return out
+      end
+      if codec then
+        local decoded = codec:decode_exact(lower)
+        if #decoded > 1 then
+          local lists, max_len = {}, 0
+          for _, py in ipairs(decoded) do
+            local ts = store.py_map[py]
+            if ts and #ts > 0 then
+              lists[#lists + 1] = ts
+              if #ts > max_len then max_len = #ts end
+            end
+          end
+          for col = 1, max_len do
+            for _, ts in ipairs(lists) do
+              local t = ts[col]
+              if t ~= nil and store:has_post(t) then
+                push(t)
+                if #out >= limit then return out end
+              end
+            end
+          end
         end
       end
       return out
@@ -1317,7 +1373,7 @@ local function create_search_module(text, store_mod)
     end
   end
 
-  local function collect_exact_structures(store, normalized, pinyin_terms)
+  local function collect_exact_structures(store, normalized, pinyin_terms, codec)
     local n_terms = #normalized
     local per_term_limit = MAX_TOKENS_PER_TERM
     if n_terms == 1 then per_term_limit = 256
@@ -1331,7 +1387,8 @@ local function create_search_module(text, store_mod)
     for i, term in ipairs(normalized) do
       local tokens = by_term[term]
       if not tokens then
-        tokens = expand_term_tokens(store, term, pinyin_terms, per_term_limit)
+        tokens = expand_term_tokens(store, term, pinyin_terms, per_term_limit,
+                                    codec)
         by_term[term] = tokens
       end
       if #tokens == 0 then return {}, {}, {}, {} end
@@ -1465,6 +1522,29 @@ local function create_search_module(text, store_mod)
       for _, t in ipairs(tokens) do
         push(t, exact_limit)
         if #out >= exact_limit then break end
+      end
+      return out
+    end
+    -- 无调编码映射到多个带调拼音：在精确音节集合内按声调轮询抽样。
+    local decoded = codec:decode_exact(lower)
+    if #decoded > 1 then
+      local lists, max_len = {}, 0
+      for _, py in ipairs(decoded) do
+        local ts = store.py_map[py]
+        if ts and #ts > 0 then
+          lists[#lists + 1] = ts
+          if #ts > max_len then max_len = #ts end
+        end
+      end
+      for col = 1, max_len do
+        if #out >= exact_limit then break end
+        for r = 1, #lists do
+          local t = lists[r][col]
+          if t ~= nil then
+            push(t, exact_limit)
+            if #out >= exact_limit then break end
+          end
+        end
       end
       return out
     end
@@ -2016,12 +2096,34 @@ local function create_search_module(text, store_mod)
     end, alt_exact_ids, alt_ordered_exact_ids)
   end
 
-  local function collect_component_front(store, normalized, disabled_blocks)
+  local function collect_component_front(store, normalized, disabled_blocks,
+                                         codec)
     if #normalized ~= 1 or not is_ascii_code_only(normalized[1]) then
       return {}
     end
-    local tokens = store.py_map[ascii_lower(normalized[1])]
-    if not tokens then return {} end
+    local lower = ascii_lower(normalized[1])
+    local tokens = store.py_map[lower]
+    if not tokens then
+      local decoded = codec and codec:decode_exact(lower) or {}
+      if #decoded == 0 then return {} end
+      local lists, max_len = {}, 0
+      for _, py in ipairs(decoded) do
+        local ts = store.py_map[py]
+        if ts and #ts > 0 then
+          lists[#lists + 1] = ts
+          if #ts > max_len then max_len = #ts end
+        end
+      end
+      tokens = {}
+      for col = 1, max_len do
+        for _, ts in ipairs(lists) do
+          if ts[col] ~= nil then
+            tokens[#tokens + 1] = ts[col]
+          end
+        end
+      end
+    end
+    if #tokens == 0 then return {} end
     local basic_ext_a, other_blk = {}, {}
     local seen = {}
     for _, t in ipairs(tokens) do
@@ -2127,7 +2229,8 @@ local function create_search_module(text, store_mod)
                                   allow_prefix, pinyin_terms)
     local normalized = {}
     for _, raw in ipairs(leaves) do
-      local n = M.normalize_component(store, raw, codec)
+      local n = pinyin_terms and normalize_pinyin_term(raw, codec)
+                      or M.normalize_component(store, raw, codec)
       if n ~= "" then normalized[#normalized + 1] = n end
     end
     if #normalized == 0 then return {} end
@@ -2250,7 +2353,7 @@ local function create_search_module(text, store_mod)
     local exact, ordered_exact, alt_exact, alt_ordered_exact
     if pinyin_terms then
       exact, ordered_exact, alt_exact, alt_ordered_exact =
-          collect_exact_structures(store, normalized, true)
+          collect_exact_structures(store, normalized, true, codec)
       exact = filter_blocks(store, exact, disabled_blocks)
       alt_exact = filter_blocks(store, alt_exact, disabled_blocks)
     else
@@ -2301,7 +2404,8 @@ local function create_search_module(text, store_mod)
     end
 
     if pinyin_terms then
-      local front = collect_component_front(store, normalized, disabled_blocks)
+      local front = collect_component_front(store, normalized, disabled_blocks,
+                                            codec)
       if #front > 0 then
         front = remove_excluded(store, exclude_entries, front)
         local seen_front, with_front = {}, {}

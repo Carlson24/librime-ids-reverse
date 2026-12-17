@@ -1,7 +1,7 @@
 -- ids_reverse/regex.lua — Boost.Regex 轻量子集与 Rime 拼写代数规则编译器。
 --
 -- 为避免每次切分拼音时依赖外部正则库或触发慢速回溯：
---   1. 提供完整的 Boost.Regex 常用语法 AST 编译与匹配（支持 `^ $ . [...] [^...] (?:...) | * + ? {n,m}` 及 `$1..$9/$&`）。
+--   1. 提供完整的 Boost.Regex 常用语法 AST 编译与匹配（支持 `^ $ . [...] [^...] (?:...) | * + ? {n,m}`、`\d\D\w\W\s\S` 及 `$1..$9/$&`）。
 --   2. 对常见的双拼/全拼规则（前后缀、单字符+后缀、字符类、叠音等）编译为零分配字符串快路径 (`fast_kind`)。
 
 local M = {}
@@ -26,6 +26,39 @@ end
 -- 极简 Boost.Regex 子集（语法解析与 CPS 匹配器）
 -- ---------------------------------------------------------------------------
 
+local function complement_byte_ranges(ranges)
+  local sorted = {}
+  for _, r in ipairs(ranges) do sorted[#sorted + 1] = { r[1], r[2] } end
+  table.sort(sorted, function(a, b) return a[1] < b[1] end)
+  local out = {}
+  local next_byte = 0
+  for _, r in ipairs(sorted) do
+    if r[1] > next_byte then out[#out + 1] = { next_byte, r[1] - 1 } end
+    if r[2] + 1 > next_byte then next_byte = r[2] + 1 end
+  end
+  if next_byte <= 255 then out[#out + 1] = { next_byte, 255 } end
+  return out
+end
+
+--- 解析 Boost.Regex 字符类转义（\d/\D/\w/\W/\s/\S），返回字节范围列表。
+local function escape_byte_ranges(e)
+  if not e or #e ~= 1 then return nil end
+  local ranges
+  if e == "d" or e == "D" then
+    ranges = { { 48, 57 } }
+  elseif e == "w" or e == "W" then
+    ranges = { { 48, 57 }, { 65, 90 }, { 95, 95 }, { 97, 122 } }
+  elseif e == "s" or e == "S" then
+    ranges = { { 9, 13 }, { 32, 32 } }
+  else
+    return nil
+  end
+  if e == "D" or e == "W" or e == "S" then
+    return complement_byte_ranges(ranges)
+  end
+  return ranges
+end
+
 --- 将正则模式串编译为轻量 AST。
 function M.compile_pattern(pat)
   local pos = 1
@@ -48,7 +81,12 @@ function M.compile_pattern(pat)
       if c == "\\" then
         advance()
         local e = at(); advance()
-        items[#items + 1] = { e:byte(), e:byte() }
+        local ranges = escape_byte_ranges(e)
+        if ranges then
+          for _, r in ipairs(ranges) do items[#items + 1] = r end
+        else
+          items[#items + 1] = { e:byte(), e:byte() }
+        end
       else
         advance()
         if at() == "-" and pos + 1 <= #pat and pat:sub(pos + 1, pos + 1) ~= "]" then
@@ -96,6 +134,13 @@ function M.compile_pattern(pat)
     elseif c == "\\" then
       advance()
       local e = at(); advance()
+      if not e or e == "" then
+        return { t = "char", c = 92 }
+      end
+      local ranges = escape_byte_ranges(e)
+      if ranges then
+        return { t = "class", neg = false, items = ranges }
+      end
       return { t = "char", c = e:byte() }
     else
       advance()

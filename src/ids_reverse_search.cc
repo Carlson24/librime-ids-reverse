@@ -68,6 +68,22 @@ std::string NormalizeComponent(const std::string& raw,
   return Canon(s);
 }
 
+// I 模式拼音项归一化：无调编码可能映射到多个带调拼音（例如 mu -> mu2/3/4），
+// 此时保留原始编码，让后续查询在所有声调上取并集，而不是只取首个拼音。
+std::string NormalizePinyinTerm(const std::string& raw,
+                                const InputCodec& codec) {
+  std::string s = StripSpace(raw);
+  if (s.empty())
+    return s;
+  std::string lower = AsciiLower(s);
+  auto decoded = codec.DecodeExact(lower);
+  if (decoded.size() == 1)
+    return Canon(decoded.front());
+  if (decoded.size() > 1)
+    return Canon(lower);
+  return Canon(s);
+}
+
 // ---------------------------------------------------------------------------
 // 查询代数
 // ---------------------------------------------------------------------------
@@ -342,6 +358,27 @@ std::vector<PostingRef> KeysForTerm(IdsStore& store,
       add_token(token);
     if (!keys.empty())
       return keys;
+  }
+  // 无调编码映射到多个带调拼音时，合并所有声调的 postings。
+  if (IsAsciiCodeOnly(term)) {
+    auto decoded = codec.DecodeExact(AsciiLower(term));
+    if (decoded.size() > 1) {
+      bool handled = false;
+      for (const auto& py : decoded) {
+        if (add_py_post(py)) {
+          handled = true;
+          continue;
+        }
+        auto mit = store.py_map().find(py);
+        if (mit != store.py_map().end()) {
+          handled = true;
+          for (uint16_t token : mit->second)
+            add_token(token);
+        }
+      }
+      if (handled)
+        return keys;
+    }
   }
   uint16_t rt = store.ResolveTerm(term);
   if (rt != kNoToken)
@@ -1262,7 +1299,8 @@ constexpr size_t kMaxComponentFront = 256;
 std::vector<uint16_t> ExpandTermTokens(IdsStore& store,
                                        const std::string& term,
                                        bool pinyin_terms,
-                                       size_t limit) {
+                                       size_t limit,
+                                       const InputCodec& codec) {
   std::vector<uint16_t> out;
   hash_set<uint16_t> seen;
   auto push = [&](uint16_t t) {
@@ -1272,15 +1310,39 @@ std::vector<uint16_t> ExpandTermTokens(IdsStore& store,
   };
 
   if (pinyin_terms && IsAsciiCodeOnly(term)) {
-    auto it = store.py_map().find(AsciiLower(term));
-    if (it == store.py_map().end())
+    const std::string lower = AsciiLower(term);
+    auto it = store.py_map().find(lower);
+    if (it != store.py_map().end()) {
+      for (uint16_t t : it->second) {
+        if (!store.HasPost(t))
+          continue;
+        push(t);
+        if (out.size() >= limit)
+          break;
+      }
       return out;
-    for (uint16_t t : it->second) {
-      if (!store.HasPost(t))
-        continue;
-      push(t);
-      if (out.size() >= limit)
-        break;
+    }
+    auto decoded = codec.DecodeExact(lower);
+    if (decoded.size() > 1) {
+      std::vector<const std::vector<uint16_t>*> lists;
+      size_t max_len = 0;
+      for (const auto& py : decoded) {
+        auto mit = store.py_map().find(py);
+        if (mit != store.py_map().end() && !mit->second.empty()) {
+          lists.push_back(&mit->second);
+          max_len = std::max(max_len, mit->second.size());
+        }
+      }
+      for (size_t col = 0; col < max_len && out.size() < limit; ++col) {
+        for (const auto* list : lists) {
+          if (col < list->size() && store.HasPost((*list)[col])) {
+            push((*list)[col]);
+            if (out.size() >= limit)
+              break;
+          }
+        }
+      }
+      return out;
     }
     return out;
   }
@@ -1296,6 +1358,7 @@ std::vector<uint16_t> ExpandTermTokens(IdsStore& store,
 void CollectExactStructures(IdsStore& store,
                             const std::vector<std::string>& normalized,
                             bool pinyin_terms,
+                            const InputCodec& codec,
                             std::vector<uint32_t>* exact,
                             hash_set<uint32_t>* ordered,
                             std::vector<uint32_t>* alt_exact,
@@ -1326,7 +1389,7 @@ void CollectExactStructures(IdsStore& store,
     auto it = term_tokens.find(term);
     if (it == term_tokens.end()) {
       std::vector<uint16_t> tokens =
-          ExpandTermTokens(store, term, pinyin_terms, per_term_limit);
+          ExpandTermTokens(store, term, pinyin_terms, per_term_limit, codec);
       if (tokens.empty())
         return;
       it = term_tokens.emplace(term, std::move(tokens)).first;
@@ -1490,6 +1553,29 @@ std::vector<uint16_t> ExpandPinyinRankTokens(IdsStore& store,
       push(t, exact_limit);
       if (out.size() >= exact_limit)
         break;
+    }
+    return out;
+  }
+  // 无调编码映射到多个带调拼音：在精确音节集合内按声调轮询抽样。
+  auto decoded = codec.DecodeExact(lower);
+  if (decoded.size() > 1) {
+    std::vector<const std::vector<uint16_t>*> lists;
+    size_t max_len = 0;
+    for (const auto& pinyin : decoded) {
+      auto mit = store.py_map().find(pinyin);
+      if (mit != store.py_map().end() && !mit->second.empty()) {
+        lists.push_back(&mit->second);
+        max_len = std::max(max_len, mit->second.size());
+      }
+    }
+    for (size_t col = 0; col < max_len && out.size() < exact_limit; ++col) {
+      for (const auto* list : lists) {
+        if (col < list->size()) {
+          push((*list)[col], exact_limit);
+          if (out.size() >= exact_limit)
+            break;
+        }
+      }
     }
     return out;
   }
@@ -2046,18 +2132,43 @@ std::vector<uint32_t> RankHybridPinyin(
 std::vector<uint32_t> CollectComponentFront(
     IdsStore& store,
     const std::vector<std::string>& normalized,
-    const rime::hash_set<int>* disabled_blocks) {
+    const rime::hash_set<int>* disabled_blocks,
+    const InputCodec& codec) {
   std::vector<uint32_t> out;
   if (normalized.size() != 1 || !IsAsciiCodeOnly(normalized[0]))
     return out;
 
-  auto it = store.py_map().find(AsciiLower(normalized[0]));
-  if (it == store.py_map().end())
+  const std::string lower = AsciiLower(normalized[0]);
+  std::vector<uint16_t> tokens;
+  auto it = store.py_map().find(lower);
+  if (it != store.py_map().end()) {
+    tokens = it->second;
+  } else {
+    auto decoded = codec.DecodeExact(lower);
+    if (decoded.empty())
+      return out;
+    std::vector<const std::vector<uint16_t>*> lists;
+    size_t max_len = 0;
+    for (const auto& py : decoded) {
+      auto mit = store.py_map().find(py);
+      if (mit != store.py_map().end() && !mit->second.empty()) {
+        lists.push_back(&mit->second);
+        max_len = std::max(max_len, mit->second.size());
+      }
+    }
+    for (size_t col = 0; col < max_len; ++col) {
+      for (const auto* list : lists) {
+        if (col < list->size())
+          tokens.push_back((*list)[col]);
+      }
+    }
+  }
+  if (tokens.empty())
     return out;
 
   std::vector<uint32_t> other_blk;
   hash_set<uint32_t> seen;
-  for (uint16_t t : it->second) {
+  for (uint16_t t : tokens) {
     uint32_t cp = store.TokenCp(t);
     uint32_t id = cp ? store.IdOfCp(cp) : kInvalidId;
     if (id == kInvalidId || !seen.insert(id).second)
@@ -2093,7 +2204,9 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
                                      bool pinyin_terms = false) {
   std::vector<std::string> normalized;
   for (const auto& raw : leaves) {
-    std::string n = NormalizeComponent(raw, codec);
+    std::string n =
+        pinyin_terms ? NormalizePinyinTerm(raw, codec)
+                     : NormalizeComponent(raw, codec);
     if (!n.empty())
       normalized.push_back(n);
   }
@@ -2273,8 +2386,8 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
   hash_set<uint32_t> ordered_exact;
   hash_set<uint32_t> alt_ordered_exact;
   if (pinyin_terms) {
-    CollectExactStructures(store, normalized, true, &exact, &ordered_exact,
-                           &alt_exact, &alt_ordered_exact);
+    CollectExactStructures(store, normalized, true, codec, &exact,
+                           &ordered_exact, &alt_exact, &alt_ordered_exact);
   } else {
     std::vector<uint16_t> struct_tokens;
     bool struct_ok = true;
@@ -2365,7 +2478,7 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
   // I 模式单音节完整读音：该读音的部件本身排在最前。
   if (pinyin_terms) {
     std::vector<uint32_t> front =
-        CollectComponentFront(store, normalized, disabled_blocks);
+        CollectComponentFront(store, normalized, disabled_blocks, codec);
     if (!front.empty()) {
       RemoveExcluded(store, exclude_entries, &front);
       hash_set<uint32_t> seen_front;

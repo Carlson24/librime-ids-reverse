@@ -524,6 +524,43 @@ local toneless_seg = toneless:segment("mu")
 ok(#toneless_seg == 1 and toneless_seg[1] == "mu", "去声调规则切分 mu")
 ok(contains(chars(I.get_component_candidates(store, "mu", toneless, 20)), "木"),
    "去声调规则下部件候选 mu 包含 木")
+local toneless_mu_search = chars(I.search_components(store, "mu", 150, toneless, nil))
+ok(contains(toneless_mu_search, "木") and contains(toneless_mu_search, "母")
+   and contains(toneless_mu_search, "模"),
+   "去声调 I 模式 mu 合并多个声调")
+ok(contains(chars(I.search_components(store, "kouhao", 150, toneless, nil)), "號"),
+   "去声调 I 模式 kouhao 包含 號")
+ok(contains(chars(I.search_components(store, "mumu", 150, toneless, nil)), "林"),
+   "去声调 I 模式 mumu 包含 林")
+
+-- Lua 轻量正则支持 \d（原子与字符类内）。
+local backslash_d = I.build_codec(store, { "xform/(\\d)$//" })
+local bd_mu = backslash_d:decode_exact("mu")
+local bd_ok = #bd_mu == #toneless_mu
+if bd_ok then
+  for i = 1, #toneless_mu do
+    if bd_mu[i] ~= toneless_mu[i] then bd_ok = false; break end
+  end
+end
+ok(bd_ok, "Lua 正则 \\d 去声调与 [1-5] 结果一致")
+local fake_digit = { valid_pinyins = { ["mu4"] = true }, num_chars = 0 }
+local class_d = I.build_codec(fake_digit, { "xform/^([a-z]+)[\\d]$/$1/" })
+local cd = class_d:decode_exact("mu")
+ok(#cd == 1 and cd[1] == "mu4", "Lua 正则字符类内 \\d 支持")
+
+local flypy_toneless_rules = {
+  "xform/[1-5]$//",
+  "xform/([a-z]+)ou$/$1Z/",
+  "xform/([a-z]+)ao$/$1C/",
+  "xform/^zh/V/", "xform/^ch/I/", "xform/^sh/U/",
+  "xform/ui$/V/",
+  "xlit/QWERTYUIOPASDFGHJKLZXCVBNM/qwertyuiopasdfghjklzxcvbnm/",
+}
+local flypy_toneless = I.build_codec(store, flypy_toneless_rules)
+ok(contains(chars(I.search_components(store, "kz", 150, flypy_toneless, nil)), "口"),
+   "flypy 无调 I 模式 kz 包含 口")
+ok(contains(chars(I.search_components(store, "kzhc", 150, flypy_toneless, nil)), "號"),
+   "flypy 无调 I 模式 kzhc 包含 號")
 
 -- 带调自定义读音：追加、删除均按带调键生效。
 local custom_path = os.tmpname()
