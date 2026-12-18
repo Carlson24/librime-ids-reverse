@@ -1,6 +1,6 @@
 // Generated from tools/generate_data_v6.py. Do not edit by hand.
-// Regenerate with: python3 tools/gen_cpp_tables.py >
-// src/ids_reverse_data_tables.h
+// Regenerate with: python3 tools/gen_cpp_tables.py | clang-format
+// --style=Chromium > src/ids_reverse_data_tables.h
 #ifndef RIME_IDS_REVERSE_IDS_REVERSE_DATA_TABLES_H_
 #define RIME_IDS_REVERSE_IDS_REVERSE_DATA_TABLES_H_
 

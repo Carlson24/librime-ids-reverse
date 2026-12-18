@@ -1,6 +1,9 @@
 name: Build and publish IDS data
 
 on:
+  push:
+    branches:
+      - master
   workflow_dispatch:
     inputs:
       release_tag:
@@ -30,16 +33,16 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.14"
 
       - name: Install data generator dependencies
         run: |
-          python -m pip install --no-cache-dir pypinyin==0.55.0
+          python -m pip install --no-cache-dir pypinyin==0.55.0 clang-format==23.1.5
 
       - name: Verify derived C++ tables
         working-directory: data
@@ -48,7 +51,10 @@ jobs:
           diff -u pinyin_readings.txt /tmp/pinyin_readings.txt
           python3 ../tools/export_nfkd.py > /tmp/nfkd_compat.txt
           diff -u nfkd_compat.txt /tmp/nfkd_compat.txt
-          python3 ../tools/gen_cpp_tables.py > /tmp/ids_reverse_data_tables.h
+          python3 ../tools/gen_cpp_tables.py \
+            | clang-format --style=Chromium \
+              --assume-filename=src/ids_reverse_data_tables.h \
+            > /tmp/ids_reverse_data_tables.h
           diff -u ../src/ids_reverse_data_tables.h \
             /tmp/ids_reverse_data_tables.h
 
@@ -223,7 +229,7 @@ jobs:
           EOF
 
       - name: Upload workflow artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ids_data-${{ github.run_number }}
           path: |
@@ -235,7 +241,7 @@ jobs:
           # retention-days: 30
 
       - name: Publish GitHub release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: IDS data ${{ steps.meta.outputs.tag }}
