@@ -44,7 +44,7 @@ class IdsReverseTranslator : public rime::Translator {
   std::vector<uint32_t> Search(const std::string& query_raw,
                                const InputCodec& codec);
 
-  // O 模式：部件/拼音/输入码混合检索。
+  // O 模式：汉字部件直接检索；纯 ASCII 拼音/输入码交给普通 translator。
   rime::an<rime::Translation> QueryHybrid(const rime::Segment& segment);
   void BuildVariantCandidates(IdsStore& store,
                               uint32_t base_id,

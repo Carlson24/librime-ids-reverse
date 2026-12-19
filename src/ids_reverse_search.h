@@ -1,5 +1,5 @@
 //
-// ids_reverse_search.h — O 模式混合检字（部件/拼音/输入码 + 加减法）。
+// ids_reverse_search.h — I 模式部首拼音检索与 O 模式汉字部件/RPN 检索。
 //
 #ifndef RIME_IDS_REVERSE_IDS_REVERSE_SEARCH_H_
 #define RIME_IDS_REVERSE_IDS_REVERSE_SEARCH_H_
@@ -27,13 +27,15 @@ std::vector<uint32_t> SearchComponents(
     size_t max_results,
     const rime::hash_set<int>* disabled_blocks);
 
-// components 为已选部件文本与后缀运算符层（"+" / "-" / "!"），按输入顺序排列。
-// 表达式始终按逆波兰后缀求值。
+// components 为已选汉字部件与后缀运算符层（"+" / "-" / "!"），按输入顺序排列。
+// 表达式始终按逆波兰后缀求值，不依赖拼音编码或拼写代数。
 std::vector<uint32_t> SearchHybrid(IdsStore& store,
                                    const std::vector<std::string>& components,
-                                   const InputCodec& codec,
                                    size_t max_results,
                                    const rime::hash_set<int>* disabled_blocks);
+
+// 把汉字部件表达式拆为部件字符与后缀运算符 token；非法字符返回空。
+std::vector<std::string> SplitComponentExpression(const std::string& expression);
 
 // pending 编码对应的部件单字候选（自包含，不依赖外部拼音翻译器）。
 // 完整单音节返回全部字符（不按 limit 截断）；前缀匹配仍受 limit 限制。

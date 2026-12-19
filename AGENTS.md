@@ -4,8 +4,9 @@ Librime plugin providing **IDS component search** (部件检字). It answers
 queries such as `Ikou3hao4`, `O木木`, and `O森木-氵+` from a single
 memory-mapped `ids_data.bin` file.
 
-I mode (部首拼音检字) accepts only ASCII tone-numbered code strings (`Ikou3hao4`); O mode
-accepts component characters and postfix algebra.
+I mode (部首拼音检字) accepts only ASCII tone-numbered code strings (`Ikou3hao4`).
+O mode searches Hanzi component expressions directly (`O木木`, `O森木-氵+`) and
+delegates pure-ASCII pinyin/input codes to the schema's normal translator.
 
 There are two interchangeable implementations of the same behavior:
 
@@ -28,9 +29,9 @@ Chinese; preserve that.
 | `src/ids_store.{h,cc}` | IDS5 v6 data layer: mmap, dense ids, section parsing, tokens, postings, canon/block tables. |
 | `src/ids_text.{h,cc}` | UTF-8/IDS helpers, `FormatIds`, block names, candidate comments. |
 | `src/ids_reverse_composer.{h,cc}` | `IdsReverseProcessor`, `IdsReverseSegmentor`, `IdsReverseFilter`; all key handling. |
-| `src/ids_reverse_input.{h,cc}` | `InputCodec`: apply `ids_reverse/algebra` to the tone-numbered pinyin syllabary, segment input codes, exact/prefix lookup. |
-| `src/ids_reverse_translator.{h,cc}` | Translator, I-mode code search, O-mode candidate construction. |
-| `src/ids_reverse_search.{h,cc}` | I-mode `SearchComponents`, O-mode `SearchHybrid` (RPN add/subtract/exclude algebra). |
+| `src/ids_reverse_input.{h,cc}` | I-mode `InputCodec`: apply `ids_reverse/algebra` to the tone-numbered pinyin syllabary, segment input codes, exact/prefix lookup. |
+| `src/ids_reverse_translator.{h,cc}` | Translator, I-mode code search, O-mode direct Hanzi expression search and variant handling. |
+| `src/ids_reverse_search.{h,cc}` | I-mode `SearchComponents`, O-mode `SearchHybrid` (Hanzi-only RPN add/subtract/exclude) and `SplitComponentExpression`. |
 | `ids_reverse.lua` | Thin Lua entrypoint & submodule loader; exports `processor`/`segmentor`/`translator`/`filter` and `_internal` for tests. |
 | `ids_reverse/text.lua` | UTF-8 codec, `CANON_MAP` normalization, block/IDS labels, `build_comment`, `ids_of_text`. |
 | `ids_reverse/store.lua` | IDS5 v6 paged reader, section caches, postings/variants lookup, `ids_custom.txt` rules. |
@@ -189,17 +190,20 @@ by the ticket namespace). Shared settings live at the top level; only
 - I mode (部首拼音检字) = **search**: `search_prefix` (default `I`),
   `search_tag`, `search_tips` (`〔部首拼音检字〕`). Accepts only ASCII code
   strings; `I木口` is unsupported.
-- O mode (部件/混合检字) = **hybrid**: `hybrid_prefix` (default `O`),
-  `hybrid_tag`, `hybrid_tips`. Component algebra is always **RPN/postfix**:
-  operands first, then `+`/`-`/`!`; there is no infix mode or notation option.
+- O mode (部件/汉字检字) = **hybrid**: `hybrid_prefix` (default `O`),
+  `hybrid_tag`, `hybrid_tips`. Direct Hanzi expressions and postfix component
+  algebra (`+`/`-`/`!`) are evaluated without any spelling codec. Pure-ASCII
+  pending input is delegated to the normal translator.
 
 If both prefixes are equal, search mode wins. Top-level `prefix`/`tag`/`tips`
 are no longer read.
 
-- Input encoding: `algebra` is a list of Rime spelling-algebra rules. Empty
-  means identity/tone-numbered full pinyin (e.g. `mu4`, `kou3hao4`). Rules are
-  applied to the tone-numbered syllable set to produce `code -> pinyin`, exactly
-  like `DictCompiler::BuildPrism`.
+- Input encoding (I mode only): `algebra` is a list of Rime spelling-algebra
+  rules. Empty means identity/tone-numbered full pinyin (e.g. `mu4`,
+  `kou3hao4`). Rules are applied to the tone-numbered syllable set to produce
+  `code -> pinyin`, exactly like `DictCompiler::BuildPrism`. O mode never reads
+  `ids_reverse/algebra`; its pinyin candidates depend on the schema translator
+  and the schema's own configuration.
 
 Config defaults and normalization live in `ReverseConfig` and
 `LoadReverseConfig`; mirror them in the Lua `load_config` defaults.
@@ -207,11 +211,12 @@ Config defaults and normalization live in `ReverseConfig` and
 Load the store lazily through `EnsureIdsStoreLoaded` / `EnsureLoaded`; never
 load ~22 MB of data in a component constructor.
 
-### Input encoding (`InputCodec`)
+### Input encoding (`InputCodec`, I mode only)
 
-`IdsStore::valid_pinyins()` (PY keys) is the syllabary. `rime::Script` is built
+`IdsStore::valid_pinyins()` (PY keys) is the syllabary. I mode builds a `rime::Script`
 from it, then `rime::Projection` applies `ids_reverse/algebra`. The resulting
 `Script` is inverted into `code -> [{pinyin, SpellingType, credibility}]`.
+O mode never constructs or passes an `InputCodec` into `SearchHybrid`.
 
 - `Segment` first checks that the whole input is a prefix of some code
   sequence (strict algebra); otherwise it returns empty. It then performs a DP
@@ -263,52 +268,61 @@ unchanged.
 
 ### O mode
 
+Direct Hanzi component expressions are supported in O mode (`O木口`,
+`O森木-`). Parse and validate them with `IsComponentExpression` /
+`SplitComponentExpression`; the resulting Hanzi token layers plus existing state
+components go straight to `SearchHybrid`, with no codec or spelling algebra.
+Pure-ASCII pending codes are never ids operands: they are delegated to the
+schema's normal translator, and only a selected candidate becomes a Hanzi
+component in the state.
+
 State lives in the context property `ids_reverse_components`, one
 `<component>\t<code>\n` line per accepted component. `ReadHybridState` validates
 the input against the prefix and codes and returns the uncommitted `pending`
 text; `SaveHybridState` writes it back.
 
-There is **no direct Chinese-character input** in O mode: Chinese characters
-enter the composition only when a candidate from the normal translator is
-selected. A selected component replaces its pinyin code in the input and is
-stored as both `component` and `code` (so the preedit shows `Oshao4` → `O少`).
-Components picked as a multi-character candidate are stored as one layer;
-Backspace first shortens that layer by one UTF-8 character, then removes the
-whole layer (code plus its following quote) once it is a single character.
+A selected component replaces its pinyin code in the input and is stored as both
+`component` and `code` (so the preedit shows `Oshao4` → `O少`; `code` is display /
+backspace bookkeeping, not a query operand). Components picked as a multi-character
+candidate are stored as one layer; Backspace first shortens that layer by one UTF-8
+character, then removes the whole layer (code plus its following quote) once it is
+a single character.
 
-- **Processor**: Return confirms the highlighted candidate when a menu exists,
-  otherwise turns a pending code into a component; Backspace removes pending
-  text, shortens a multi-character layer by one character, or removes the last
-  state layer; space confirms; `/` starts a variant
-  query; `Shift+V` replaces the preedit character with the selected variant;
-  letters are pushed as input **without lowercasing**, so uppercase auxiliary
-  codes reach the normal translator; `-`/`+`/`!` are committed as postfix
-  operator layers when the stack has enough operands. Candidate number/semicolon
-  selection is left to the schema's own `selector`; `ids_commit_key` commits the
-  highlighted candidate's IDS structure. Parentheses are ignored.
-  After deleting/shortening state it re-tags the last retained segment as a
-  hybrid result segment and forces a recompose. `select_notifier` temporarily
-  disables `_auto_commit` and commits result candidates itself.
+- **Processor**: Return confirms the highlighted candidate when a menu exists;
+  with no menu, a valid Hanzi expression pending becomes a component layer, while
+  ASCII pending is not stored as a component. Backspace removes pending text,
+  shortens a multi-character layer by one character, or removes the last state
+  layer; space confirms; `/` starts a variant query; `Shift+V` replaces the preedit
+  character with the selected variant; letters and direct Hanzi component input
+  are pushed as input **without lowercasing**, so uppercase auxiliary codes reach
+  the normal translator; operators become postfix operator layers when pending is
+  empty and the stack has enough operands, or are pushed into a pending Hanzi
+  expression. Candidate number/semicolon selection is left to the schema's own
+  `selector`; `ids_commit_key` commits the highlighted candidate's IDS structure.
+  Parentheses are ignored. After deleting/shortening state it re-tags the last
+  retained segment as a hybrid result segment and forces a recompose.
+  `select_notifier` temporarily disables `_auto_commit` and commits result
+  candidates itself.
 - **Segmentor**: emits the prefix segment, confirmed component segments, and a
   pending `hanzi_component` segment; operators get confirmed segments.
 - **Translator** (`QueryHybrid`), in order: variant-result stage, variant query,
-  results for selected components, raw Chinese component expressions. Pure-ASCII
+  results for selected components, direct Hanzi pending expressions. Pure-ASCII
   pending codes are delegated to the normal translator and produce no ids
   candidates.
 - **Filter**: for pure-ASCII `hanzi_component` stages it passes through normal
   translator candidates that contain a Han/component character, deduplicates
   them, and scans at most 2000. Result stages still keep only ids candidates.
-- **Search**: `SearchHybrid` always evaluates the state layers as RPN. Operands
-  are pushed first, `+`/`-` combine the top two values, and postfix `!` moves the
-  top value to the exclusion list. A non-operator layer is one operand: ASCII is
-  normalized as a code, a Chinese string is split into its characters, and a
-  layer containing operators is evaluated recursively as a nested RPN
-  expression. If the final token is `-` and multiple stack values remain,
-  results come from the top value (the just-computed difference) rather than
-  intersecting all remaining values. Exact top-level leaf multiset hits from
-  `LEAF_STRUCT` are merged first and scored with the common exact-structure
-  floor. Ranking keys are literal original-glyph hits, structural score,
-  frequency, then candidate index. Literal hits are computed from raw
+- **Search**: `SearchHybrid` always evaluates the state layers as RPN and takes
+  no codec. Operands are pushed first, `+`/`-` combine the top two values, and
+  postfix `!` moves the top value to the exclusion list. A non-operator layer is
+  one operand: a Hanzi string is split into its characters, and a layer containing
+  operators is evaluated recursively as a nested RPN expression. ASCII strings are
+  not accepted as O-mode operands. If the final token is `-` and multiple stack
+  values remain, results come from the top value (the just-computed difference)
+  rather than intersecting all remaining values. Exact top-level leaf multiset
+  hits from `LEAF_STRUCT` are merged first and scored with the common
+  exact-structure floor. Ranking keys are literal original-glyph hits, structural
+  score, frequency, then candidate index. Literal hits are computed from raw
   `LEAVES` tokens recursively and are only evaluated when the query contains a
   `CanonMap` glyph (key or value).
 
@@ -384,9 +398,11 @@ one changed. Applies to:
   match `^[a-z]+[1-5]$`). Do **not** insert `PY_CHAR` keys into it blindly:
   PY_CHAR includes heteronym/interjection readings such as `m2`/`ng2`, which
   must not pollute the code map.
-- `ids_reverse/algebra` is authoritative. Without rules the code is the full
-  tone-numbered pinyin; with double-pinyin rules, full pinyin is **not**
-  accepted unless the rules preserve it.
+- `ids_reverse/algebra` is authoritative **for I mode**. Without rules the code
+  is the full tone-numbered pinyin; with double-pinyin rules, full pinyin is
+  **not** accepted unless the rules preserve it. Never make O-mode search or
+  processor behavior depend on `InputCodec` or `ids_reverse/algebra`; O searches
+  Hanzi directly and delegates ASCII pending input to the normal translator.
 - Custom pinyin in `ids_custom.txt` must be tone-numbered (`木 mu4`, not `木 mu`
   or `木 mù`); invalid entries are rejected with a warning.
 - Discriminating ASCII pinyin codes must allow tone digits `1–5`
@@ -417,9 +433,9 @@ one changed. Applies to:
 | Change candidate output | `src/ids_reverse_translator.cc` (`Build*`, `BuildComment`), `src/ids_text.cc`, Lua `build_*`/`build_comment` |
 | Add component alias | C++ `CanonMap`, generator `EQUIV_GROUPS`, Lua `CANON_MAP` |
 | Add block name/alias | `ids_store.cc`, both `kBlockNames`, Lua tables, dump script |
-| Change input encoding (spelling algebra) | `src/ids_reverse_input.{h,cc}`, `src/ids_reverse_config.{h,cc}`, Lua `build_codec`/`get_codec`, `README.md` |
+| Change I-mode input encoding (spelling algebra) | `src/ids_reverse_input.{h,cc}`, `src/ids_reverse_config.{h,cc}`, Lua `build_codec`/`get_codec`, `README.md` |
 | Change search/ranking | `src/ids_reverse_search.cc` (`SearchComponents`, `SearchByLeaves`, `RankHybrid`), plus Lua `search_components`/`search_by_leaves`/`rank_hybrid` |
-| Change O-mode RPN evaluation | `src/ids_reverse_search.{h,cc}` (`EvaluateRpnLayers`/`ExpandRpnOperand`), composer processor, Lua `evaluate_rpn_layers`/`expand_rpn_operand`/`search_hybrid` |
+| Change O-mode RPN evaluation | `src/ids_reverse_search.{h,cc}` (`EvaluateRpnLayers`/`ExpandRpnOperand`/`SplitComponentExpression`), composer processor, Lua `evaluate_rpn_layers`/`expand_rpn_operand`/`split_component_expression`/`search_hybrid` |
 
 ## Before committing
 

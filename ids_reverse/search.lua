@@ -17,6 +17,7 @@ local function create_search_module(text, store_mod)
   local cp_to_utf8 = text.cp_to_utf8
   local utf8_chars = text.utf8_chars
   local canon = text.canon
+  local is_component_char = text.is_component_char
   local boost_exact_structure = text.boost_exact_structure
   local boost_exact_order = text.boost_exact_order
   local EXACT_ALT_PENALTY = text.EXACT_ALT_PENALTY
@@ -212,11 +213,14 @@ local function create_search_module(text, store_mod)
   -- -------------------------------------------------------------------------
 
   --- 将用户输入项（编码或单字/偏旁）归一为规范部件名。
+  --- 传入 codec 时先做输入编码解码（I 模式）；O 模式直接按汉字部件归一。
   function M.normalize_component(store, raw, codec)
     local s = strip_space(raw)
     if s == "" then return s end
-    local decoded = codec:decode_exact(s)
-    if #decoded > 0 then return canon(decoded[1]) end
+    if codec then
+      local decoded = codec:decode_exact(s)
+      if #decoded > 0 then return canon(decoded[1]) end
+    end
     return canon(s)
   end
 
@@ -668,12 +672,6 @@ local function create_search_module(text, store_mod)
   -- 逆波兰部件后缀代数 (+ / - / !)
   -- -------------------------------------------------------------------------
 
-  local function normalize_algebra_item(store, raw, codec)
-    local s = strip_space(raw)
-    if #utf8_chars(s) == 1 then return s end
-    return M.normalize_component(store, s, codec)
-  end
-
   local function subtract_character(store, base, neg, depth, from_leaf)
     local norm_base = canon(base)
     local norm_neg = canon(neg)
@@ -750,16 +748,9 @@ local function create_search_module(text, store_mod)
     return table.concat(out)
   end
 
-  local function expand_rpn_operand(store, raw, codec)
+  local function expand_rpn_operand(store, raw)
     local s = clean_operand_text(strip_space(raw))
     if s == "" then return nil end
-
-    if is_ascii_code_only(s) then
-      local item = normalize_algebra_item(store, s, codec)
-      if item == "" then return nil end
-      return { components = { item }, excludes = {}, has_sub = false,
-               plus_after_sub = false }
-    end
 
     local tokens, has_operator = {}, false
     local pos = 0
@@ -775,7 +766,9 @@ local function create_search_module(text, store_mod)
         local start = pos
         local cp
         cp, pos = decode_next(s, pos)
-        if cp == 0 or pos == start then return nil end
+        if cp == 0 or pos == start or not is_component_char(cp) then
+          return nil
+        end
         tokens[#tokens + 1] = s:sub(start + 1, pos)
       end
     end
@@ -785,7 +778,7 @@ local function create_search_module(text, store_mod)
                plus_after_sub = false }
     end
 
-    local comps, ex, pure_sub, has_sub = M.evaluate_rpn_layers(store, tokens, codec)
+    local comps, ex, pure_sub, has_sub = M.evaluate_rpn_layers(store, tokens)
     if not comps then return nil end
     return {
       components = comps,
@@ -795,8 +788,8 @@ local function create_search_module(text, store_mod)
     }
   end
 
-  --- 求值逆波兰部件表达式，返回 `(正选部件, 排除部件, 是否纯减法, 是否含减法)`。
-  function M.evaluate_rpn_layers(store, components, codec)
+  --- 求值逆波兰汉字部件表达式，返回 `(正选部件, 排除部件, 是否纯减法, 是否含减法)`。
+  function M.evaluate_rpn_layers(store, components)
     local stack = {}
     local excludes = {}
 
@@ -832,7 +825,7 @@ local function create_search_module(text, store_mod)
         for _, c in ipairs(value.components) do excludes[#excludes + 1] = c end
         for _, e in ipairs(value.excludes) do excludes[#excludes + 1] = e end
       else
-        local value = expand_rpn_operand(store, token, codec)
+        local value = expand_rpn_operand(store, token)
         if not value then return nil end
         stack[#stack + 1] = value
       end
@@ -2229,8 +2222,14 @@ local function create_search_module(text, store_mod)
                                   allow_prefix, pinyin_terms)
     local normalized = {}
     for _, raw in ipairs(leaves) do
-      local n = pinyin_terms and normalize_pinyin_term(raw, codec)
-                      or M.normalize_component(store, raw, codec)
+      local n
+      if pinyin_terms and codec then
+        n = normalize_pinyin_term(raw, codec)
+      elseif codec then
+        n = M.normalize_component(store, raw, codec)
+      else
+        n = canon(strip_space(raw))
+      end
       if n ~= "" then normalized[#normalized + 1] = n end
     end
     if #normalized == 0 then return {} end
@@ -2467,27 +2466,52 @@ local function create_search_module(text, store_mod)
     return results
   end
 
+  --- 把汉字部件表达式拆为部件字符与后缀运算符 token；非法字符返回空。
+  function M.split_component_expression(expression)
+    local tokens = {}
+    local pos = 0
+    while pos < #expression do
+      local c = expression:sub(pos + 1, pos + 1)
+      if c == "+" or c == "-" or c == "!" then
+        tokens[#tokens + 1] = c
+        pos = pos + 1
+      else
+        local b = expression:byte(pos + 1)
+        if not b or b < 0x80 then return {} end
+        local start = pos
+        local cp
+        cp, pos = decode_next(expression, pos)
+        if cp == 0 or pos == start or not is_component_char(cp) then
+          return {}
+        end
+        tokens[#tokens + 1] = expression:sub(start + 1, pos)
+      end
+    end
+    return tokens
+  end
+
   --- O 模式（汉字部件检字）：求值 RPN 状态层并检索复合汉字 ID 列表。
-  function M.search_hybrid(store, components, codec, max_results, disabled_blocks)
+  --- 只处理汉字部件与运算符，不读取拼写代数或输入编码。
+  function M.search_hybrid(store, components, max_results, disabled_blocks)
     if #components == 0 then return {} end
-    local cache_key = table.concat(components, "\1") .. ":" .. codec.id .. ":"
+    local cache_key = table.concat(components, "\1") .. ":"
                       .. max_results .. disabled_cache_key(disabled_blocks)
     local hit = cache_get(hybrid_cache, cache_key)
     if hit then return hit end
     local current, excludes, pure_sub, has_sub =
-        M.evaluate_rpn_layers(store, components, codec)
+        M.evaluate_rpn_layers(store, components)
     if not current then
       local empty = {}
       cache_put(hybrid_cache, cache_key, empty, 256)
       return empty
     end
 
-    local exclude_entries = build_exclude_entries(store, excludes, codec)
+    local exclude_entries = build_exclude_entries(store, excludes, nil)
 
     if pure_sub and has_sub and #current > 0 then
       local results = pure_subtraction_results(store, current)
       results = remove_excluded(store, exclude_entries, results)
-      local expanded = search_by_leaves(store, current, codec, max_results,
+      local expanded = search_by_leaves(store, current, nil, max_results,
                                         disabled_blocks, exclude_entries)
       local seen, merged = {}, {}
       for _, id in ipairs(results) do
@@ -2506,7 +2530,7 @@ local function create_search_module(text, store_mod)
       cache_put(hybrid_cache, cache_key, empty, 256)
       return empty
     end
-    local results = search_by_leaves(store, current, codec, max_results,
+    local results = search_by_leaves(store, current, nil, max_results,
                                      disabled_blocks, exclude_entries)
     cache_put(hybrid_cache, cache_key, results, 256)
     return results

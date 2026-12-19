@@ -96,6 +96,7 @@ M._internal = {
   normalize_component = search_mod.normalize_component,
   parse_pending_components = config_mod.parse_pending_components,
   evaluate_rpn_expression = search_mod.evaluate_rpn_layers,
+  split_component_expression = search_mod.split_component_expression,
   is_component_expression = text.is_component_expression,
   is_component_code_pending = config_mod.is_component_code_pending,
   has_han_char = text.has_han_char,

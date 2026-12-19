@@ -18,7 +18,7 @@
 
 namespace ids_reverse {
 
-// 同时处理 I 模式（部首拼音检字）与 O 模式（部件/拼音/输入码混合检字）的按键。
+// 同时处理 I 模式（部首拼音检字）与 O 模式（汉字部件直检；ASCII 拼音委托 translator）的按键。
 class IdsReverseProcessor : public rime::Processor {
  public:
   explicit IdsReverseProcessor(const rime::Ticket& ticket);

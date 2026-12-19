@@ -169,8 +169,8 @@ ok(contains(sha4_chars, "啥"), "sha4 包含 啥")
 local sh_prefix = I.get_component_candidates(store, "sh", full, 10)
 ok(#sh_prefix == 10, "前缀候选保留上限")
 
-local function hybrid(components, codec)
-  return I.search_hybrid(store, components, codec or full, 60, nil)
+local function hybrid(components)
+  return I.search_hybrid(store, components, 60, nil)
 end
 
 local function search(q, codec)
@@ -365,10 +365,29 @@ ok(#hybrid({ "木-" }) == 0, "RPN 单层表达式运算符不足返回空")
 local raw_expr = hybrid({ "森木-" })
 ok(utf8.char(store:cp_of_id(raw_expr[1])) == "林", "RPN 单层 森木- 首选 林")
 
-local comps, excludes = I.evaluate_rpn_expression(store, { "森", "木", "-" }, full)
+-- O 模式直接汉字检索：拆分为部件与运算符后求值，不经过输入编码。
+local direct_tokens = I.split_component_expression("森木-")
+ok(#direct_tokens == 3 and direct_tokens[1] == "森"
+   and direct_tokens[2] == "木" and direct_tokens[3] == "-",
+   "O 直接汉字表达式拆分 森木-")
+local direct_search = I.search_hybrid(store, direct_tokens, 60, nil)
+ok(utf8.char(store:cp_of_id(direct_search[1])) == "林",
+   "O 直接汉字检索 森木- 首选 林")
+local direct_pair = I.split_component_expression("木木口!")
+ok(#direct_pair == 4 and direct_pair[4] == "!", "O 直接汉字表达式拆分 木木口!")
+local direct_excluded = chars(I.search_hybrid(store, direct_pair, 60, nil))
+ok(not contains(direct_excluded, "啉"), "O 直接汉字检索 木木口! 排除 啉")
+ok(#I.split_component_expression("mu4") == 0,
+   "O 直接汉字表达式拒绝 ASCII 编码")
+local direct_combined = I.split_component_expression("木+")
+ok(utf8.char(store:cp_of_id(I.search_hybrid(
+     store, { "木", table.unpack(direct_combined) }, 60, nil)[1])) == "林",
+   "O 已选部件与直接汉字表达式可连续求值")
+
+local comps, excludes = I.evaluate_rpn_expression(store, { "森", "木", "-" })
 ok(#comps == 1 and comps[1] == "林" and #excludes == 0,
    "RPN 求值 森木- -> 林")
-comps, excludes = I.evaluate_rpn_expression(store, { "木", "木", "口", "!" }, full)
+comps, excludes = I.evaluate_rpn_expression(store, { "木", "木", "口", "!" })
 ok(#comps == 2 and #excludes == 1 and excludes[1] == "口",
    "RPN 求值 木木口! 排除 口")
 
@@ -464,7 +483,7 @@ end
 ok(mono_ok, "前 2000 个 id 频次单调非增")
 
 local no_ext_bc = { [2] = true, [3] = true }
-local blk_filtered = I.search_hybrid(store, { "人", "木" }, full, 60, no_ext_bc)
+local blk_filtered = I.search_hybrid(store, { "人", "木" }, 60, no_ext_bc)
 ok(#blk_filtered > 0, "禁用扩B/扩C后 O 人木 仍有候选")
 local blk_clean = true
 for _, id in ipairs(blk_filtered) do
@@ -475,7 +494,7 @@ for _, id in ipairs(blk_filtered) do
 end
 ok(blk_clean, "提前截断路径不泄露已禁用分区汉字")
 
-local excl_hit = I.search_hybrid(store, { "木", "木", "口!" }, full, 60, nil)
+local excl_hit = I.search_hybrid(store, { "木", "木", "口!" }, 60, nil)
 local excl_set = {}
 for _, id in ipairs(excl_hit) do excl_set[utf8.char(store:cp_of_id(id))] = true end
 ok(not excl_set["啉"], "提前截断路径与排除操作符(!)一致")
@@ -500,7 +519,7 @@ ok(ldp_pos ~= nil and ldp_pos <= 3, "K ld2qr3yu2 (Ild2qr3yu2) 𩻜排名前3")
 local jmjmjm_chars = chars(I.search_components(store, "jm1jm4jm4", 150, flypy, nil))
 ok(contains(jmjmjm_chars, "𧢞"), "K jm1jm4jm4 (Ijm1jm4jm4) 检出 U+2789E (𧢞)")
 
-local omk = I.search_hybrid(store, { "木", "口" }, full, 150, nil)
+local omk = I.search_hybrid(store, { "木", "口" }, 150, nil)
 local omk_shu = index_of(omk, "束")
 local omk_xing = index_of(omk, "杏")
 ok(omk_shu ~= nil and omk_xing ~= nil and omk_xing < omk_shu and omk_shu <= 20,

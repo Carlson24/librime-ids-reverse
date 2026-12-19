@@ -540,44 +540,28 @@ rime::an<rime::Translation> IdsReverseTranslator::QueryHybrid(
     }
   } else if (pending.empty() && !st.components.empty()) {
     std::vector<uint32_t> results = SearchHybrid(
-        store, st.components, Codec(), config_.max_results,
+        store, st.components, config_.max_results,
         config_.disabled_blocks_enabled ? &config_.disabled_blocks : nullptr);
     if (results.empty())
       return nullptr;
-    bool show_pinyin = config_.show_pinyin;
-    bool show_ids = config_.show_ids;
-    bool show_unicode = config_.show_unicode;
-    bool show_block = config_.show_block;
-    if (config_.has_sw_pinyin)
-      show_pinyin = ctx->get_option("show_pinyin");
-    if (config_.has_sw_ids)
-      show_ids = ctx->get_option("show_ids");
-    if (config_.has_sw_unicode)
-      show_unicode = ctx->get_option("show_unicode");
-    if (config_.has_sw_block)
-      show_block = ctx->get_option("show_block");
-    return rime::New<IdsReverseResultTranslation>(
-        &store, std::move(results), segment.start, segment.end, show_pinyin,
-        show_ids, show_unicode, show_block, config_.ids_format, "\t");
-  } else if (!pending.empty() && has_component) {
-    // 纯 ASCII 部件编码交给普通 translator：单部件与多部件组词都由
-    // 当前 schema 的词典/翻译器提供，不再使用 ids 内置候选。
-    if (IsComponentCodePending(pending, config_))
+    return BuildSearchCandidates(std::move(results), "\t", segment.start,
+                                 segment.end);
+  } else if (!pending.empty() && !IsComponentCodePending(pending, config_)) {
+    // O 模式直接汉字检索：不依赖拼音编码或拼写代数。
+    if (!IsComponentExpression(pending))
       return nullptr;
-
-    if (Utf8Chars(pending).size() == 1) {
-      // pending 中已有单个汉字。
-      auto cand = rime::New<rime::SimpleCandidate>(
-          "hanzi_component", segment.start, segment.end, pending, "");
-      cand->set_quality(100.0);
-      translation->Append(cand);
-    } else if (IsComponentExpression(pending)) {
-      // 原始汉字表达式：一次加入整个表达式，例如 木木口!。
-      auto cand = rime::New<rime::SimpleCandidate>(
-          "hanzi_component", segment.start, segment.end, pending, "部件表达式");
-      cand->set_quality(100.0);
-      translation->Append(cand);
-    }
+    std::vector<std::string> tokens = SplitComponentExpression(pending);
+    if (tokens.empty())
+      return nullptr;
+    std::vector<std::string> components = st.components;
+    components.insert(components.end(), tokens.begin(), tokens.end());
+    std::vector<uint32_t> results = SearchHybrid(
+        store, components, config_.max_results,
+        config_.disabled_blocks_enabled ? &config_.disabled_blocks : nullptr);
+    if (results.empty())
+      return nullptr;
+    return BuildSearchCandidates(std::move(results), "\t", segment.start,
+                                 segment.end);
   }
 
   if (translation->size() == 0)

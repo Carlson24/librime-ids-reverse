@@ -27,6 +27,7 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
   local get_codec = codec_mod.get_codec
   local search_components = search_mod.search_components
   local search_hybrid = search_mod.search_hybrid
+  local split_component_expression = search_mod.split_component_expression
 
   local HYBRID_STATE_PROPERTY = config_mod.HYBRID_STATE_PROPERTY
   local VARIANTS_PROPERTY = config_mod.VARIANTS_PROPERTY
@@ -287,12 +288,18 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
         end
       end
       if st.pending ~= "" then
-        if not ctx.composition:empty() then ctx.composition:pop_back() end
-        st.components[#st.components + 1] = st.pending
-        st.codes[#st.codes + 1] = st.pending
-        save_hybrid_state(ctx, st.components, st.codes)
-        ctx:push_input("'")
-        return 1
+        -- 仅汉字部件表达式可作为未出候选时的待组部件继续运算；
+        -- ASCII 编码不属于 O 模式操作数，仍交由普通 translator 处理。
+        if not is_component_code_pending(st.pending, env.config)
+           and is_component_expression(st.pending) then
+          if not ctx.composition:empty() then ctx.composition:pop_back() end
+          st.components[#st.components + 1] = st.pending
+          st.codes[#st.codes + 1] = st.pending
+          save_hybrid_state(ctx, st.components, st.codes)
+          ctx:push_input("'")
+          return 1
+        end
+        return 2
       end
       if ctx:has_menu() and ctx:get_selected_candidate() then
         ctx:confirm_current_selection()
@@ -347,6 +354,9 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
 
     local is_letter = not ctrl and not alt and #repr == 1
                       and repr:match("^[A-Za-z]$") ~= nil
+    local is_component_input = not ctrl and not alt and repr ~= ""
+                               and has_han_char(repr)
+                               and is_component_expression(repr)
     local is_variant = not ctrl and not alt
                        and (code == 0x2F or repr == "/" or repr == "slash")
     local is_minus = not ctrl and not alt
@@ -405,7 +415,7 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
       return 1
     end
 
-    if is_letter or is_minus or is_plus or is_exclude then
+    if is_letter or is_component_input or is_minus or is_plus or is_exclude then
       local variant_result = ctx:get_property(VARIANTS_RESULT_PROPERTY)
       if variant_result ~= "" then
         local st = read_hybrid_state(ctx, env.config.hybrid.prefix)
@@ -422,13 +432,32 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
       end
 
       if is_minus or is_plus or is_exclude then
+        local op = is_minus and "-" or (is_plus and "+" or "!")
         local st = read_hybrid_state(ctx, env.config.hybrid.prefix)
         if st.pending == "" then
-          local op = is_minus and "-" or (is_plus and "+" or "!")
           if #st.components > 0 and rpn_can_apply(st.components, op) then
             rpn_append(ctx, env, st, op)
           end
+        elseif has_han_char(st.pending) then
+          -- 直接汉字表达式尚未确认时，运算符属于该 pending 表达式。
+          if ctx.caret_pos ~= #ctx.input then ctx.caret_pos = #ctx.input end
+          if not ctx.composition:empty()
+             and ctx.composition:back():has_tag(env.config.hybrid.tag) then
+            ctx:clear_non_confirmed_composition()
+          end
+          ctx:push_input(op)
         end
+        return 1
+      end
+
+      if is_component_input then
+        if ctx.caret_pos ~= #ctx.input then ctx.caret_pos = #ctx.input end
+        if not ctx.composition:empty()
+           and ctx.composition:back():has_tag(env.config.hybrid.tag) then
+          ctx:clear_non_confirmed_composition()
+        end
+        ctx:set_property(VARIANTS_PROPERTY, "")
+        ctx:push_input(repr)
         return 1
       end
 
@@ -660,7 +689,6 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
 
     if pending == "" and #st.components > 0 then
       local results = search_hybrid(store, st.components,
-                                    get_codec(store, env.config),
                                     env.config.max_results,
                                     env.config.disabled_blocks_enabled
                                       and env.config.disabled_blocks or nil)
@@ -673,20 +701,19 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
       end
       emit_candidates_from_ids(store, results, segment.start, segment._end,
                                preedit, env.config, ctx)
-    elseif pending ~= "" and has_component then
-      -- 纯 ASCII 编码直接委托给方案主 translator 产词，不内置发候。
-      if is_component_code_pending(pending, env.config) then return end
-      if utf8_length(pending) == 1 then
-        local cand = Candidate("hanzi_component", segment.start, segment._end,
-                               pending, "")
-        cand.quality = 100.0
-        yield(cand)
-      elseif is_component_expression(pending) then
-        local cand = Candidate("hanzi_component", segment.start, segment._end,
-                               pending, "部件表达式")
-        cand.quality = 100.0
-        yield(cand)
-      end
+    elseif pending ~= "" and has_han_char(pending) then
+      -- O 模式直接汉字检索：不依赖拼音编码或拼写代数。
+      if not is_component_expression(pending) then return end
+      local tokens = split_component_expression(pending)
+      if #tokens == 0 then return end
+      local components = {}
+      for _, c in ipairs(st.components) do components[#components + 1] = c end
+      for _, t in ipairs(tokens) do components[#components + 1] = t end
+      local results = search_hybrid(store, components, env.config.max_results,
+                                    env.config.disabled_blocks_enabled
+                                      and env.config.disabled_blocks or nil)
+      emit_candidates_from_ids(store, results, segment.start, segment._end,
+                               "\t", env.config, ctx)
     end
   end
 

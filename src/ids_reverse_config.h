@@ -27,12 +27,12 @@ struct ReverseModeConfig {
 struct ReverseConfig {
   // I 模式（部首拼音检字）的触发配置。
   ReverseModeConfig search{"I", "ids_reverse_search", "〔部首拼音检字〕"};
-  // O 模式（部件/拼音/输入码混合检字）的触发配置。
+  // O 模式（汉字部件检索，拼音/输入码委托普通 translator）的触发配置。
   ReverseModeConfig hybrid{"O", "ids_reverse_hybrid", "〔汉字部件检字〕"};
 
   std::string data_path = "ids_data.bin";
   std::string custom_path;
-  // 输入编码使用 Rime 拼写代数（spelling algebra）规则。
+  // I 模式输入编码使用 Rime 拼写代数（spelling algebra）规则；O 模式不读取。
   // 留空表示无规则：输入码就是全拼本身。
   std::vector<std::string> algebra;
   std::string ids_format = "unicode";

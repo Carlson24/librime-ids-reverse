@@ -11,7 +11,7 @@ schema:
   version: "2.0"
   author: "librime-ids-reverse"
   description: |
-    Lua 5.5 部件检字：I 模式部首拼音检字 + O 模式混合检字。
+    Lua 5.5 部件检字：I 模式部首拼音检字 + O 模式汉字部件直接检字。
     直接复用 C++ 版的 ids_data.bin。
 
 switches:
@@ -58,7 +58,7 @@ ids_reverse:
   data_file: build/ids_data.bin
   custom_file: ids_custom.txt
   max_results: 150
-  # 输入编码：Rime 拼写代数规则；留空 = 带调全拼（如 mu4、kou3hao4）。
+  # I 模式输入编码：Rime 拼写代数规则；留空 = 带调全拼（如 mu4、kou3hao4）。
   # 声调用末尾 1-5 表示，轻声为 5；规则需自行保留或处理声调数字。
   # 如需无调输入，可添加：xform/[1-5]$//
   # algebra:

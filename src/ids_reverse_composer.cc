@@ -447,13 +447,19 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
       }
     }
     if (!st.pending.empty()) {
-      if (!ctx->composition().empty())
-        ctx->composition().pop_back();
-      st.components.push_back(st.pending);
-      st.codes.push_back(st.pending);
-      SaveHybridState(ctx, st.components, st.codes);
-      ctx->PushInput("'");
-      return rime::kAccepted;
+      // 仅汉字部件表达式可作为未出候选时的待组部件继续运算；
+      // ASCII 编码不属于 O 模式操作数，仍交由普通 translator 处理。
+      if (!IsComponentCodePending(st.pending, config_) &&
+          IsComponentExpression(st.pending)) {
+        if (!ctx->composition().empty())
+          ctx->composition().pop_back();
+        st.components.push_back(st.pending);
+        st.codes.push_back(st.pending);
+        SaveHybridState(ctx, st.components, st.codes);
+        ctx->PushInput("'");
+        return rime::kAccepted;
+      }
+      return rime::kNoop;
     }
     if (ctx->HasMenu() && ctx->GetSelectedCandidate()) {
       ctx->ConfirmCurrentSelection();
@@ -511,6 +517,8 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
 
   bool is_letter = !ctrl && !alt && repr.size() == 1 &&
                    std::isalpha(static_cast<unsigned char>(repr[0]));
+  bool is_component_input = !ctrl && !alt && !repr.empty() &&
+                            HasHanChar(repr) && IsComponentExpression(repr);
   bool is_variant =
       !ctrl && !alt && (code == XK_slash || repr == "/" || repr == "slash");
   bool is_minus =
@@ -588,7 +596,7 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
   if (MatchesVariantReplaceKey(key_event) && TryReplaceVariant(ctx))
     return rime::kAccepted;
 
-  if (is_letter || is_minus || is_plus || is_exclude) {
+  if (is_letter || is_component_input || is_minus || is_plus || is_exclude) {
     // 异体字替换后继续输入：确保异体字已作为独立部件存在，
     // 让后续运算作用于它，而不是把它留作 pending 原始输入。
     const std::string variant_result =
@@ -611,13 +619,33 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
       }
     }
     if (is_minus || is_plus || is_exclude) {
+      char op = is_minus ? '-' : (is_plus ? '+' : '!');
       HybridState st = ReadHybridState(ctx, config_.hybrid.prefix);
       if (st.pending.empty()) {
-        char op = is_minus ? '-' : (is_plus ? '+' : '!');
         if (!st.components.empty() && CanApplyRpnOperator(st.components, op)) {
           AppendRpnOperator(ctx, config_, &st, op);
         }
+      } else if (HasHanChar(st.pending)) {
+        // 直接汉字表达式尚未确认时，运算符属于该 pending 表达式。
+        if (ctx->caret_pos() != ctx->input().size())
+          ctx->set_caret_pos(ctx->input().size());
+        if (!ctx->composition().empty() &&
+            ctx->composition().back().HasTag(config_.hybrid.tag)) {
+          ctx->ClearNonConfirmedComposition();
+        }
+        ctx->PushInput(std::string(1, op));
       }
+      return rime::kAccepted;
+    }
+    if (is_component_input) {
+      if (ctx->caret_pos() != ctx->input().size())
+        ctx->set_caret_pos(ctx->input().size());
+      if (!ctx->composition().empty() &&
+          ctx->composition().back().HasTag(config_.hybrid.tag)) {
+        ctx->ClearNonConfirmedComposition();
+      }
+      ctx->set_property(kVariantsProperty, "");
+      ctx->PushInput(repr);
       return rime::kAccepted;
     }
     char ch = repr[0];

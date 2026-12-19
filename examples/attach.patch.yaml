@@ -21,7 +21,7 @@ patch:
     data_file: build/ids_data.bin
     custom_file: ids_custom.txt
     max_results: 150
-    # 输入编码：Rime 拼写代数规则；留空 = 全拼。
+    # I 模式输入编码：Rime 拼写代数规则；留空 = 全拼。O 模式不读取此配置。
     # algebra:
     #   - xform/^zh/v/
     #   - xform/^ch/i/

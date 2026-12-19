@@ -8,10 +8,10 @@ schema:
   version: "2.0"
   author: "librime-ids-reverse"
   description: |
-    C++ 原生部件检字：I 模式部首拼音检字 + O 模式混合检字。
-    O 模式的部件候选复用当前 schema 的普通 translator；挂载到带词典的方案时
-    请参考 attach.patch.yaml。本独立示例只有 echo_translator，因此 O 模式
-    不会产生部件候选。
+    C++ 原生部件检字：I 模式部首拼音检字 + O 模式汉字部件直接检字。
+    O 模式的拼音/输入码候选复用当前 schema 的普通 translator；挂载到带词典的
+    方案时请参考 attach.patch.yaml。本独立示例只有 echo_translator，因此 O 模式
+    的拼音不会产生部件候选，但直接汉字表达式（如 O木口）始终可用。
 
 switches:
   - name: ascii_mode
@@ -57,7 +57,7 @@ ids_reverse:
   data_file: build/ids_data.bin
   custom_file: ids_custom.txt
   max_results: 150
-  # 输入编码：Rime 拼写代数规则；留空 = 带调全拼（如 mu4、kou3hao4）。
+  # I 模式输入编码：Rime 拼写代数规则；留空 = 带调全拼（如 mu4、kou3hao4）。
   # 声调用末尾 1-5 表示，轻声为 5；规则需自行保留或处理声调数字。
   # 如需无调输入，可添加：xform/[1-5]$//
   # algebra:

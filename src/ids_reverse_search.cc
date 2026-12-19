@@ -1,5 +1,5 @@
 //
-// ids_reverse_search.cc — O 模式混合检字实现。
+// ids_reverse_search.cc — I 模式部首拼音检索与 O 模式汉字部件检索实现。
 //
 #include "ids_reverse_search.h"
 
@@ -66,6 +66,12 @@ std::string NormalizeComponent(const std::string& raw,
   if (!decoded.empty())
     return Canon(decoded.front());
   return Canon(s);
+}
+
+// O 模式汉字部件归一化：只使用部件规范表，不接触输入编码。
+std::string NormalizeHanziComponent(const std::string& raw) {
+  std::string s = StripSpace(raw);
+  return s.empty() ? s : Canon(s);
 }
 
 // I 模式拼音项归一化：无调编码可能映射到多个带调拼音（例如 mu -> mu2/3/4），
@@ -317,7 +323,7 @@ struct PostingRef {
 std::vector<PostingRef> KeysForTerm(IdsStore& store,
                                     const std::string& term,
                                     int count,
-                                    const InputCodec& codec,
+                                    const InputCodec* codec,
                                     bool allow_prefix,
                                     bool use_py_post = false) {
   std::vector<PostingRef> keys;
@@ -360,8 +366,8 @@ std::vector<PostingRef> KeysForTerm(IdsStore& store,
       return keys;
   }
   // 无调编码映射到多个带调拼音时，合并所有声调的 postings。
-  if (IsAsciiCodeOnly(term)) {
-    auto decoded = codec.DecodeExact(AsciiLower(term));
+  if (codec && IsAsciiCodeOnly(term)) {
+    auto decoded = codec->DecodeExact(AsciiLower(term));
     if (decoded.size() > 1) {
       bool handled = false;
       for (const auto& py : decoded) {
@@ -383,11 +389,11 @@ std::vector<PostingRef> KeysForTerm(IdsStore& store,
   uint16_t rt = store.ResolveTerm(term);
   if (rt != kNoToken)
     add_token(rt);
-  if (!keys.empty() || !allow_prefix || !IsAsciiCodeOnly(term))
+  if (!keys.empty() || !allow_prefix || !codec || !IsAsciiCodeOnly(term))
     return keys;
   // I 模式前缀码：term 是编码前缀时，优先用 PY_POST 折叠前缀音节。
   hash_set<uint16_t> expanded;
-  for (const auto& pinyin : codec.DecodePrefix(AsciiLower(term))) {
+  for (const auto& pinyin : codec->DecodePrefix(AsciiLower(term))) {
     if (add_py_post(pinyin))
       continue;
     auto mit = store.py_map().find(pinyin);
@@ -407,7 +413,7 @@ std::vector<uint32_t> IntersectPostings(
     IdsStore& store,
     const std::vector<std::string>& terms,
     const std::vector<int>& counts,
-    const InputCodec& codec,
+    const InputCodec* codec,
     bool allow_prefix,
     size_t keep_k = 0,
     const std::vector<uint64_t>* allowed_words = nullptr,
@@ -1086,16 +1092,6 @@ std::vector<uint32_t> RankHybrid(
 // 加减代数与递归扣除
 // ---------------------------------------------------------------------------
 
-// 单字部件保留原字形，供递归扣除读取其 IDS 结构；拼音编码仍走常规规范化。
-std::string NormalizeAlgebraItem(IdsStore& store,
-                                 const std::string& raw,
-                                 const InputCodec& codec) {
-  std::string s = StripSpace(raw);
-  if (Utf8Chars(s).size() == 1)
-    return s;
-  return NormalizeComponent(s, codec);
-}
-
 // 从 base 的深层部件中递归扣除 neg；成功返回剩余叶子，失败返回 nullopt。
 std::optional<std::vector<std::string>> SubtractCharacter(
     IdsStore& store,
@@ -1216,7 +1212,7 @@ struct ExcludeEntries {
 
 ExcludeEntries BuildExcludeEntries(IdsStore& store,
                                    const std::vector<std::string>& excludes,
-                                   const InputCodec& codec) {
+                                   const InputCodec* codec) {
   ExcludeEntries out;
   hash_set<const KeyEntry*> seen_keys;
   hash_set<uint32_t> seen_ids;
@@ -2196,7 +2192,7 @@ std::vector<uint32_t> CollectComponentFront(
 // 普通多项检索与纯减法后的扩展检索共用，保证两者排序/过滤一致。
 std::vector<uint32_t> SearchByLeaves(IdsStore& store,
                                      const std::vector<std::string>& leaves,
-                                     const InputCodec& codec,
+                                     const InputCodec* codec,
                                      size_t max_results,
                                      const rime::hash_set<int>* disabled_blocks,
                                      const ExcludeEntries& exclude_entries,
@@ -2204,9 +2200,13 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
                                      bool pinyin_terms = false) {
   std::vector<std::string> normalized;
   for (const auto& raw : leaves) {
-    std::string n =
-        pinyin_terms ? NormalizePinyinTerm(raw, codec)
-                     : NormalizeComponent(raw, codec);
+    std::string n;
+    if (pinyin_terms && codec)
+      n = NormalizePinyinTerm(raw, *codec);
+    else if (codec)
+      n = NormalizeComponent(raw, *codec);
+    else
+      n = NormalizeHanziComponent(raw);
     if (!n.empty())
       normalized.push_back(n);
   }
@@ -2385,8 +2385,8 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
   std::vector<uint32_t> alt_exact;
   hash_set<uint32_t> ordered_exact;
   hash_set<uint32_t> alt_ordered_exact;
-  if (pinyin_terms) {
-    CollectExactStructures(store, normalized, true, codec, &exact,
+  if (pinyin_terms && codec) {
+    CollectExactStructures(store, normalized, true, *codec, &exact,
                            &ordered_exact, &alt_exact, &alt_ordered_exact);
   } else {
     std::vector<uint16_t> struct_tokens;
@@ -2459,9 +2459,9 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
   size_t total_exact = exact_set.size() + alt_exact_set.size();
   if (total_exact > 0)
     score_limit = std::min<size_t>(cands.size(), 600 + total_exact);
-  if (pinyin_terms) {
+  if (pinyin_terms && codec) {
     cands = RankHybridPinyin(
-        store, std::move(cands), normalized, leaves, codec,
+        store, std::move(cands), normalized, leaves, *codec,
         exact_set.empty() ? nullptr : &exact_set,
         ordered_exact.empty() ? nullptr : &ordered_exact, score_limit,
         max_results, alt_exact_set.empty() ? nullptr : &alt_exact_set,
@@ -2476,9 +2476,9 @@ std::vector<uint32_t> SearchByLeaves(IdsStore& store,
   }
 
   // I 模式单音节完整读音：该读音的部件本身排在最前。
-  if (pinyin_terms) {
+  if (pinyin_terms && codec) {
     std::vector<uint32_t> front =
-        CollectComponentFront(store, normalized, disabled_blocks, codec);
+        CollectComponentFront(store, normalized, disabled_blocks, *codec);
     if (!front.empty()) {
       RemoveExcluded(store, exclude_entries, &front);
       hash_set<uint32_t> seen_front;
@@ -2522,7 +2522,7 @@ std::vector<uint32_t> SearchComponents(
   std::vector<std::string> leaves = codec.Segment(lower);
   if (leaves.empty())
     return {};
-  return SearchByLeaves(store, leaves, codec, max_results, disabled_blocks, {},
+  return SearchByLeaves(store, leaves, &codec, max_results, disabled_blocks, {},
                         /*allow_prefix=*/true, /*pinyin_terms=*/true);
 }
 
@@ -2542,7 +2542,6 @@ struct RpnEvaluation {
 
 bool EvaluateRpnLayers(IdsStore& store,
                        const std::vector<std::string>& layers,
-                       const InputCodec& codec,
                        RpnEvaluation* out,
                        bool* pure_sub,
                        bool* has_sub);
@@ -2552,11 +2551,10 @@ bool IsOperandSeparator(char c) {
          c == '.' || c == '_';
 }
 
-// 把一个状态层展开成一个操作数：ASCII 编码归一化为单个部件；汉字串按字符
-// 拆分为同一操作数的多个部件；若层内自带后缀运算符，则递归按 RPN 求值。
+// 把一个状态层展开成一个操作数：汉字串按字符拆分为同一操作数的多个部件；
+// 若层内自带后缀运算符，则递归按 RPN 求值。O 模式不接受 ASCII 编码操作数。
 bool ExpandRpnOperand(IdsStore& store,
                       const std::string& raw,
-                      const InputCodec& codec,
                       RpnValue* out) {
   if (!out)
     return false;
@@ -2567,14 +2565,6 @@ bool ExpandRpnOperand(IdsStore& store,
   }
   if (s.empty())
     return false;
-
-  if (IsAsciiCodeOnly(s)) {
-    std::string item = NormalizeAlgebraItem(store, s, codec);
-    if (item.empty())
-      return false;
-    out->components.push_back(item);
-    return true;
-  }
 
   std::vector<std::string> tokens;
   bool has_operator = false;
@@ -2588,10 +2578,10 @@ bool ExpandRpnOperand(IdsStore& store,
       continue;
     }
     if (static_cast<unsigned char>(c) < 0x80)
-      return false;  // 括号、数字等非部件 ASCII 不再属于表达式。
+      return false;  // ASCII 编码或其他非汉字字符不属于 O 模式操作数。
     size_t start = i;
     uint32_t cp = DecodeNext(s, &i);
-    if (i == start || cp == 0)
+    if (i == start || cp == 0 || !IsComponentChar(cp))
       return false;
     tokens.push_back(s.substr(start, i - start));
   }
@@ -2606,7 +2596,7 @@ bool ExpandRpnOperand(IdsStore& store,
   RpnEvaluation inner;
   bool inner_pure_sub = false;
   bool inner_has_sub = false;
-  if (!EvaluateRpnLayers(store, tokens, codec, &inner, &inner_pure_sub,
+  if (!EvaluateRpnLayers(store, tokens, &inner, &inner_pure_sub,
                          &inner_has_sub))
     return false;
   out->components = std::move(inner.components);
@@ -2619,7 +2609,6 @@ bool ExpandRpnOperand(IdsStore& store,
 // 逆波兰后缀求值。运算符栈不足时返回 false。
 bool EvaluateRpnLayers(IdsStore& store,
                        const std::vector<std::string>& tokens,
-                       const InputCodec& codec,
                        RpnEvaluation* out,
                        bool* pure_sub,
                        bool* has_sub) {
@@ -2666,7 +2655,7 @@ bool EvaluateRpnLayers(IdsStore& store,
                              value.excludes.end());
     } else {
       RpnValue item;
-      if (!ExpandRpnOperand(store, token, codec, &item))
+      if (!ExpandRpnOperand(store, token, &item))
         return false;
       stack.push_back(std::move(item));
     }
@@ -2704,9 +2693,30 @@ bool EvaluateRpnLayers(IdsStore& store,
 
 }  // namespace
 
+std::vector<std::string> SplitComponentExpression(
+    const std::string& expression) {
+  std::vector<std::string> tokens;
+  size_t i = 0;
+  while (i < expression.size()) {
+    char c = expression[i];
+    if (c == '+' || c == '-' || c == '!') {
+      tokens.emplace_back(1, c);
+      ++i;
+      continue;
+    }
+    if (static_cast<unsigned char>(c) < 0x80)
+      return {};
+    size_t start = i;
+    uint32_t cp = DecodeNext(expression, &i);
+    if (i == start || cp == 0 || !IsComponentChar(cp))
+      return {};
+    tokens.push_back(expression.substr(start, i - start));
+  }
+  return tokens;
+}
+
 std::vector<uint32_t> SearchHybrid(IdsStore& store,
                                    const std::vector<std::string>& components,
-                                   const InputCodec& codec,
                                    size_t max_results,
                                    const rime::hash_set<int>* disabled_blocks) {
   if (components.empty())
@@ -2715,12 +2725,13 @@ std::vector<uint32_t> SearchHybrid(IdsStore& store,
   RpnEvaluation eval;
   bool pure_sub = false;
   bool has_sub = false;
-  if (!EvaluateRpnLayers(store, components, codec, &eval, &pure_sub, &has_sub))
+  if (!EvaluateRpnLayers(store, components, &eval, &pure_sub, &has_sub))
     return {};
   std::vector<std::string> current = std::move(eval.components);
   std::vector<std::string> excludes = std::move(eval.excludes);
 
-  ExcludeEntries exclude_entries = BuildExcludeEntries(store, excludes, codec);
+  ExcludeEntries exclude_entries =
+      BuildExcludeEntries(store, excludes, nullptr);
 
   // 纯减法：先给出剩余部件本身，再同步检索包含这些部件的字。
   // 例如 O达大-：首选 辶，随后列出 边/达/近/连/道 等。
@@ -2728,7 +2739,7 @@ std::vector<uint32_t> SearchHybrid(IdsStore& store,
     std::vector<uint32_t> results = PureSubtractionResults(store, current);
     RemoveExcluded(store, exclude_entries, &results);
     std::vector<uint32_t> expanded = SearchByLeaves(
-        store, current, codec, max_results, disabled_blocks, exclude_entries);
+        store, current, nullptr, max_results, disabled_blocks, exclude_entries);
 
     hash_set<uint32_t> seen;
     seen.reserve(results.size() + expanded.size());
@@ -2752,7 +2763,7 @@ std::vector<uint32_t> SearchHybrid(IdsStore& store,
   if (current.empty())
     return {};
 
-  return SearchByLeaves(store, current, codec, max_results, disabled_blocks,
+  return SearchByLeaves(store, current, nullptr, max_results, disabled_blocks,
                         exclude_entries);
 }
 
