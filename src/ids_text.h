@@ -11,6 +11,7 @@
 namespace ids_reverse {
 
 class IdsStore;
+struct ComponentOperators;
 
 uint32_t DecodeNext(const std::string& s, size_t* i);
 std::string CpToUtf8(uint32_t cp);
@@ -25,8 +26,19 @@ bool IsComponentChar(uint32_t cp);
 bool HasHanChar(const std::string& text);
 // 是否为 1~max_chars 个部件字符组成的文本（不允许空白、ASCII、标点）。
 bool IsComponentText(const std::string& text, size_t max_chars = 8);
-// 部件表达式：部件字符，以及 + / - / ! 运算符。
-bool IsComponentExpression(const std::string& text, size_t max_chars = 32);
+// 若 text 在字节位置 pos 处是配置的运算符，返回规范记号 '+' / '-' / '!'，
+// 并通过 len 返回该运算符占用的字节数。
+char MatchOperatorAt(const std::string& text,
+                     size_t pos,
+                     const ComponentOperators& ops,
+                     size_t* len = nullptr);
+// 部件表达式：部件字符，以及配置的三个运算符。
+bool IsComponentExpression(const std::string& text,
+                           const ComponentOperators& ops,
+                           size_t max_chars = 32);
+// 把表达式中的配置运算符替换为内部规范记号 + / - / !。
+std::string NormalizeComponentExpression(const std::string& text,
+                                         const ComponentOperators& ops);
 // 返回字符串末尾一个 UTF-8 字符占用的字节数。
 size_t LastUtf8CharBytes(const std::string& s);
 

@@ -18,6 +18,8 @@ local function create_search_module(text, store_mod)
   local utf8_chars = text.utf8_chars
   local canon = text.canon
   local is_component_char = text.is_component_char
+  local operator_canonical = text.operator_canonical
+  local DEFAULT_OPERATORS = text.DEFAULT_OPERATORS
   local boost_exact_structure = text.boost_exact_structure
   local boost_exact_order = text.boost_exact_order
   local EXACT_ALT_PENALTY = text.EXACT_ALT_PENALTY
@@ -2466,25 +2468,23 @@ local function create_search_module(text, store_mod)
     return results
   end
 
-  --- 把汉字部件表达式拆为部件字符与后缀运算符 token；非法字符返回空。
-  function M.split_component_expression(expression)
+  --- 把汉字部件表达式拆为部件字符与规范后缀运算符 token；非法字符返回空。
+  function M.split_component_expression(expression, ops)
+    ops = ops or DEFAULT_OPERATORS
     local tokens = {}
     local pos = 0
     while pos < #expression do
-      local c = expression:sub(pos + 1, pos + 1)
-      if c == "+" or c == "-" or c == "!" then
-        tokens[#tokens + 1] = c
-        pos = pos + 1
+      local start = pos
+      local cp
+      cp, pos = decode_next(expression, pos)
+      if cp == 0 or pos == start then return {} end
+      local token = expression:sub(start + 1, pos)
+      local canonical = operator_canonical(token, ops)
+      if canonical then
+        tokens[#tokens + 1] = canonical
       else
-        local b = expression:byte(pos + 1)
-        if not b or b < 0x80 then return {} end
-        local start = pos
-        local cp
-        cp, pos = decode_next(expression, pos)
-        if cp == 0 or pos == start or not is_component_char(cp) then
-          return {}
-        end
-        tokens[#tokens + 1] = expression:sub(start + 1, pos)
+        if cp < 0x80 or not is_component_char(cp) then return {} end
+        tokens[#tokens + 1] = token
       end
     end
     return tokens

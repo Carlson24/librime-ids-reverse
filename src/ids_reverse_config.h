@@ -23,6 +23,18 @@ struct ReverseModeConfig {
   std::string tips;
 };
 
+// O 模式三个后缀运算符的显示/触发字符（均为单个 UTF-8 可见字符）。
+struct ComponentOperators {
+  std::string plus = "+";
+  std::string minus = "-";
+  std::string exclude = "!";
+
+  // 规范记号 '+' / '-' / '!' -> 配置的显示字符；未知记号返回空串。
+  const std::string& Symbol(char canonical) const;
+  // 配置的显示字符 -> 规范记号；不是操作符返回 '\0'。
+  char Canonical(const std::string& symbol) const;
+};
+
 // ids_reverse 命名空间下的全部配置。
 struct ReverseConfig {
   // I 模式（部首拼音检字）的触发配置。
@@ -36,6 +48,7 @@ struct ReverseConfig {
   // 留空表示无规则：输入码就是全拼本身。
   std::vector<std::string> algebra;
   std::string ids_format = "unicode";
+  ComponentOperators operators;
   std::string variant_trigger = "/";
   std::string variant_replace_key = "Shift+V";
   // 上屏当前高亮候选的 IDS 结构；留空关闭。

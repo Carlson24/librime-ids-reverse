@@ -5,6 +5,7 @@
 
 #include <cstdio>
 
+#include "ids_reverse_config.h"
 #include "ids_store.h"
 
 namespace ids_reverse {
@@ -146,7 +147,27 @@ bool IsComponentText(const std::string& text, size_t max_chars) {
   return count > 0;
 }
 
-bool IsComponentExpression(const std::string& text, size_t max_chars) {
+char MatchOperatorAt(const std::string& text,
+                     size_t pos,
+                     const ComponentOperators& ops,
+                     size_t* len) {
+  if (pos >= text.size())
+    return '\0';
+  size_t i = pos;
+  uint32_t cp = DecodeNext(text, &i);
+  if (i == pos || cp == 0)
+    return '\0';
+  char canonical = ops.Canonical(text.substr(pos, i - pos));
+  if (!canonical)
+    return '\0';
+  if (len)
+    *len = i - pos;
+  return canonical;
+}
+
+bool IsComponentExpression(const std::string& text,
+                           const ComponentOperators& ops,
+                           size_t max_chars) {
   if (text.empty() || max_chars == 0 || HasWhitespace(text))
     return false;
   size_t count = 0;
@@ -157,7 +178,7 @@ bool IsComponentExpression(const std::string& text, size_t max_chars) {
     uint32_t cp = DecodeNext(text, &i);
     if (i == old || cp == 0)
       return false;
-    if (cp == '+' || cp == '-' || cp == '!') {
+    if (ops.Canonical(text.substr(old, i - old))) {
       if (++count > max_chars)
         return false;
       continue;
@@ -169,6 +190,27 @@ bool IsComponentExpression(const std::string& text, size_t max_chars) {
       return false;
   }
   return has_component;
+}
+
+std::string NormalizeComponentExpression(const std::string& text,
+                                         const ComponentOperators& ops) {
+  std::string out;
+  size_t i = 0;
+  while (i < text.size()) {
+    size_t old = i;
+    uint32_t cp = DecodeNext(text, &i);
+    if (i == old || cp == 0) {
+      out += text.substr(old);
+      break;
+    }
+    std::string token = text.substr(old, i - old);
+    char canonical = ops.Canonical(token);
+    if (canonical)
+      out.push_back(canonical);
+    else
+      out += token;
+  }
+  return out;
 }
 
 size_t LastUtf8CharBytes(const std::string& s) {

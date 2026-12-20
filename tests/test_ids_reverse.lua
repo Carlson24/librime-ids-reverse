@@ -396,6 +396,90 @@ ok(I.is_component_expression("木木"), "纯部件表达式合法")
 ok(not I.is_component_expression("木木(口)"), "括号表达式非法")
 ok(I.is_component_expression("木木口"), "无运算符部件串仍合法")
 
+-- 可配置操作符：同一个表达式层/解析接口接受配置的显示字符并归一化为规范记号。
+local custom_ops = { plus = ";", minus = "~", exclude = "?" }
+ok(I.operator_canonical(";", custom_ops) == "+"
+   and I.operator_canonical("~", custom_ops) == "-"
+   and I.operator_canonical("?", custom_ops) == "!", "自定义操作符映射规范记号")
+ok(I.operator_canonical("-", custom_ops) == nil,
+   "自定义后旧默认符号不再作为操作符")
+ok(I.normalize_component_expression("森木~氵;", custom_ops) == "森木-氵+",
+   "自定义操作符表达式归一化")
+local custom_tokens = I.split_component_expression("森木~", custom_ops)
+ok(#custom_tokens == 3 and custom_tokens[3] == "-",
+   "自定义操作符表达式拆分归一化为 -")
+ok(I.is_component_expression("森木~", custom_ops)
+   and not I.is_component_expression("森木~")
+   and not I.is_component_expression("森木-", custom_ops),
+   "自定义操作符表达式合法性按配置判断")
+local custom_excluded = chars(I.search_hybrid(
+  store, I.split_component_expression("木木口?", custom_ops), 60, nil))
+ok(not contains(custom_excluded, "啉"), "自定义排除操作符检索排除 啉")
+local custom_layer = { components = { "森木-" }, codes = { "森木~" } }
+ok(I.shorten_last_component_char(custom_layer, custom_ops)
+   and custom_layer.components[1] == "森木"
+   and custom_layer.codes[1] == "森木",
+   "自定义操作符表达式层退格逐字符回退")
+
+-- 多字节可见字符作为操作符同样支持解析、拆分与归一化。
+local wide_ops = { plus = "；", minus = "～", exclude = "？" }
+ok(I.normalize_component_expression("森木～", wide_ops) == "森木-",
+   "多字节自定义操作符归一化")
+local wide_tokens = I.split_component_expression("木木口？", wide_ops)
+ok(#wide_tokens == 4 and wide_tokens[4] == "!",
+   "多字节自定义操作符表达式拆分")
+local wide_match, wide_len = I.match_operator_at("～", 0, wide_ops)
+ok(wide_match == "-" and wide_len == #"～",
+   "多字节自定义操作符按完整 UTF-8 字符匹配")
+
+-- 配置读取：ids_reverse/operator/{plus,minus,exclude}。
+local def_cfg = I.load_config({})
+ok(def_cfg.operator.plus == "+" and def_cfg.operator.minus == "-"
+   and def_cfg.operator.exclude == "!", "操作符默认配置为 + - !")
+local function mock_config(values)
+  return {
+    get_string = function(_, key) return values[key] end,
+    get_list = function() return nil end,
+    get_int = function() return nil end,
+    get_bool = function() return nil end,
+  }
+end
+local op_values = {
+  ["ids_reverse/operator/plus"] = ";",
+  ["ids_reverse/operator/minus"] = "~",
+  ["ids_reverse/operator/exclude"] = "?",
+}
+local op_cfg = I.load_config({
+  engine = { schema = { config = mock_config(op_values) } },
+})
+ok(op_cfg.operator.plus == ";" and op_cfg.operator.minus == "~"
+   and op_cfg.operator.exclude == "?", "嵌套 operator 配置读取")
+local invalid_cfg = I.load_config({
+  engine = { schema = { config = mock_config({
+    ["ids_reverse/operator/plus"] = "ab",
+  }) } },
+})
+ok(invalid_cfg.operator.plus == "+" and invalid_cfg.operator.minus == "-"
+   and invalid_cfg.operator.exclude == "!",
+   "非法操作符配置（多字符）回退默认")
+local conflict_cfg = I.load_config({
+  engine = { schema = { config = mock_config({
+    ["ids_reverse/operator/plus"] = ";",
+    ["ids_reverse/operator/minus"] = ";",
+  }) } },
+})
+ok(conflict_cfg.operator.plus == "+" and conflict_cfg.operator.minus == "-"
+   and conflict_cfg.operator.exclude == "!",
+   "重复操作符配置回退默认")
+local reserved_cfg = I.load_config({
+  engine = { schema = { config = mock_config({
+    ["ids_reverse/operator/plus"] = "/",
+  }) } },
+})
+ok(reserved_cfg.operator.plus == "+" and reserved_cfg.operator.minus == "-"
+   and reserved_cfg.operator.exclude == "!",
+   "与 variant_trigger 冲突的操作符配置回退默认")
+
 local shao_shui = hybrid({ "少", "氵" })
 ok(utf8.char(store:cp_of_id(shao_shui[1])) == "沙", "O 少+氵 首选 沙")
 

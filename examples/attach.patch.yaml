@@ -33,6 +33,10 @@ patch:
     show_unicode: true
     show_block: true
     ids_format: unicode
+    operator:
+      plus: "+"
+      minus: "-"
+      exclude: "!"
     variant_trigger: "/"
     variant_replace_key: "Shift+V"
     ids_commit_key: "Control+Shift+I"

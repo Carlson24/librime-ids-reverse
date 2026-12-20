@@ -15,8 +15,35 @@ local function create_config_module(text, store_mod, codec_mod)
   local ends_with = text.ends_with
   local to_lower_ascii = text.to_lower_ascii
   local decode_next = text.decode_next
+  local cp_to_utf8 = text.cp_to_utf8
   local last_utf8_char_bytes = text.last_utf8_char_bytes
+  local is_component_char = text.is_component_char
   local is_component_code_point = text.is_component_code_point
+  local is_idc = text.is_idc
+  local operator_display = text.operator_display
+  local normalize_component_expression = text.normalize_component_expression
+
+  local function is_unicode_space(cp)
+    return cp == 0xA0 or (cp >= 0x2000 and cp <= 0x200A)
+        or cp == 0x2028 or cp == 0x2029 or cp == 0x202F or cp == 0x205F
+        or cp == 0x3000
+  end
+
+  local function is_valid_operator_symbol(s)
+    if type(s) ~= "string" or s == "" then return false end
+    local cp, nextpos = decode_next(s, 0)
+    if cp == 0 or nextpos ~= #s or cp_to_utf8(cp) ~= s then return false end
+    if cp < 0x20 or cp == 0x20 or (cp >= 0x7F and cp <= 0x9F) or cp == 0x27
+       or is_unicode_space(cp) then
+      return false
+    end
+    if (cp >= 0x30 and cp <= 0x39) or (cp >= 0x41 and cp <= 0x5A)
+       or (cp >= 0x61 and cp <= 0x7A) then
+      return false
+    end
+    if is_idc(cp) or is_component_char(cp) then return false end
+    return true
+  end
 
   -- Context 属性名与状态标签常量，供 processor / segmentor / translator / filter 共享。
   M.HYBRID_STATE_PROPERTY = "ids_reverse_components"
@@ -40,6 +67,7 @@ local function create_config_module(text, store_mod, codec_mod)
       custom_path = "",
       algebra = {},
       ids_format = "unicode",
+      operator = { plus = "+", minus = "-", exclude = "!" },
       variant_trigger = "/",
       variant_replace_key = "Shift+V",
       ids_commit_key = "Control+Shift+I",
@@ -130,6 +158,40 @@ local function create_config_module(text, store_mod, codec_mod)
     if cfg.variant_trigger == "" then cfg.variant_trigger = "/" end
     if cfg.variant_replace_key == "" then cfg.variant_replace_key = "Shift+V" end
     if cfg.max_results <= 0 then cfg.max_results = 150 end
+
+    local function read_operator(key, dst)
+      local v = conf:get_string(ns .. "/operator/" .. key)
+      if v ~= nil then return v end
+      return dst
+    end
+    cfg.operator.plus = read_operator("plus", cfg.operator.plus)
+    cfg.operator.minus = read_operator("minus", cfg.operator.minus)
+    cfg.operator.exclude = read_operator("exclude", cfg.operator.exclude)
+    local function fix_operator(key, value, fallback)
+      if not is_valid_operator_symbol(value) then
+        log_error("ids_reverse: operator/" .. key .. " 非法（需为单个可见非字母数字字符：'"
+                  .. tostring(value) .. "'），回退默认 '" .. fallback .. "'")
+        return fallback
+      end
+      return value
+    end
+    cfg.operator.plus = fix_operator("plus", cfg.operator.plus, "+")
+    cfg.operator.minus = fix_operator("minus", cfg.operator.minus, "-")
+    cfg.operator.exclude = fix_operator("exclude", cfg.operator.exclude, "!")
+    local function op_reserved(symbol)
+      return symbol == "/" or symbol == cfg.search.prefix
+          or symbol == cfg.hybrid.prefix
+          or (cfg.variant_trigger ~= "" and symbol == cfg.variant_trigger)
+    end
+    if cfg.operator.plus == cfg.operator.minus
+       or cfg.operator.plus == cfg.operator.exclude
+       or cfg.operator.minus == cfg.operator.exclude
+       or op_reserved(cfg.operator.plus)
+       or op_reserved(cfg.operator.minus)
+       or op_reserved(cfg.operator.exclude) then
+      log_error("ids_reverse: operator 符号彼此重复或与保留配置冲突，回退默认 (+ - !)")
+      cfg.operator = { plus = "+", minus = "-", exclude = "!" }
+    end
 
     local switches = conf:get_list("switches")
     for i = 0, config_list_size(switches) - 1 do
@@ -256,16 +318,25 @@ local function create_config_module(text, store_mod, codec_mod)
   end
 
   --- 对直接输入的连写多字部件层按字符退格缩短一字（供单元测试及 Backspace 调用）。
-  function M.shorten_last_component_char(st)
+  function M.shorten_last_component_char(st, ops)
     if #st.components == 0 or #st.codes == 0 then return false end
     local component = st.components[#st.components]
     local code = st.codes[#st.codes]
-    if component ~= code then return false end
-    local bytes = last_utf8_char_bytes(component)
-    if bytes == 0 or bytes >= #component then return false end
-    component = component:sub(1, #component - bytes)
-    st.components[#st.components] = component
-    st.codes[#st.codes] = component
+    if component == code then
+      local bytes = last_utf8_char_bytes(component)
+      if bytes == 0 or bytes >= #component then return false end
+      component = component:sub(1, #component - bytes)
+      st.components[#st.components] = component
+      st.codes[#st.codes] = component
+      return true
+    end
+    -- 直接表达式层：components 保存规范运算符，codes 保存配置的显示符号。
+    if normalize_component_expression(code, ops) ~= component then return false end
+    local bytes = last_utf8_char_bytes(code)
+    if bytes == 0 or bytes >= #code then return false end
+    code = code:sub(1, #code - bytes)
+    st.components[#st.components] = normalize_component_expression(code, ops)
+    st.codes[#st.codes] = code
     return true
   end
 
@@ -352,11 +423,12 @@ local function create_config_module(text, store_mod, codec_mod)
        and ctx.composition:back():has_tag(env.config.hybrid.tag) then
       ctx:clear_non_confirmed_composition()
     end
+    local display = operator_display(op, env.config.operator)
     st.components[#st.components + 1] = op
-    st.codes[#st.codes + 1] = op
+    st.codes[#st.codes + 1] = display
     M.save_hybrid_state(ctx, st.components, st.codes)
     if ctx.caret_pos ~= #ctx.input then ctx.caret_pos = #ctx.input end
-    ctx.input = ctx.input .. op .. "'"
+    ctx.input = ctx.input .. display .. "'"
   end
 
   --- 解析混合待定字符串中的连续字母串与直出部件字符（供单元测试校验切分合法性）。

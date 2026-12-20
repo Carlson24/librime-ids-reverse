@@ -76,22 +76,56 @@ bool CanApplyRpnOperator(const std::vector<std::string>& components, char op) {
   return op == '!' ? depth >= 1 : depth >= 2;
 }
 
-// 把后缀运算符作为一个独立状态层追加到输入末尾。
+// 匹配配置中的操作符按键：支持配置字符本身、XKB keysym 编码，以及默认
+// '+' 对应的 '=' 键和默认 '!' 对应的 Shift+1。
+char MatchesOperatorKey(const rime::KeyEvent& key_event,
+                        const ComponentOperators& ops) {
+  if (key_event.ctrl() || key_event.alt())
+    return '\0';
+  const std::string repr = key_event.repr();
+  const int code = key_event.keycode();
+  auto exact = [&](const std::string& symbol) {
+    if (symbol.empty())
+      return false;
+    if (repr == symbol)
+      return true;
+    size_t i = 0;
+    uint32_t cp = DecodeNext(symbol, &i);
+    return cp && i == symbol.size() && code == static_cast<int>(cp);
+  };
+  // 先按配置字符精确匹配，避免默认 '+' 的 '=' 别名抢占自定义的 '=' 操作符。
+  if (exact(ops.plus))
+    return '+';
+  if (exact(ops.minus))
+    return '-';
+  if (exact(ops.exclude))
+    return '!';
+  if (ops.plus == "+" &&
+      (code == XK_equal || repr == "equal" || repr == "="))
+    return '+';
+  if (ops.exclude == "!" && code == XK_1 && key_event.shift())
+    return '!';
+  return '\0';
+}
+
+// 把后缀运算符作为一个独立状态层追加到输入末尾（内部规范记号 + 显示字符）。
 void AppendRpnOperator(Context* ctx,
                        const ReverseConfig& config,
                        HybridState* st,
                        char op) {
   std::string token(1, op);
+  const std::string& display = config.operators.Symbol(op);
+  const std::string shown = display.empty() ? token : display;
   if (!ctx->composition().empty() &&
       ctx->composition().back().HasTag(config.hybrid.tag)) {
     ctx->ClearNonConfirmedComposition();
   }
   st->components.push_back(token);
-  st->codes.push_back(token);
+  st->codes.push_back(shown);
   SaveHybridState(ctx, st->components, st->codes);
   if (ctx->caret_pos() != ctx->input().size())
     ctx->set_caret_pos(ctx->input().size());
-  ctx->set_input(ctx->input() + token + "'");
+  ctx->set_input(ctx->input() + shown + "'");
   if (ctx->caret_pos() != ctx->input().size())
     ctx->set_caret_pos(ctx->input().size());
 }
@@ -115,18 +149,28 @@ void RetagLastSegmentForTranslation(Context* ctx, const ReverseConfig& config) {
 }
 
 // 多字候选作为一层组件保存；退格时先从层内删除最后一个 UTF-8 字符。
-bool ShortenLastComponentChar(HybridState* st) {
+bool ShortenLastComponentChar(HybridState* st,
+                              const ComponentOperators& ops) {
   if (!st || st->components.empty() || st->codes.empty())
     return false;
   std::string& component = st->components.back();
   std::string& code = st->codes.back();
-  if (component != code)
+  if (component == code) {
+    size_t bytes = LastUtf8CharBytes(component);
+    if (bytes == 0 || bytes >= component.size())
+      return false;
+    component.resize(component.size() - bytes);
+    code = component;
+    return true;
+  }
+  // 直接表达式层：components 保存规范运算符，codes 保存配置的显示符号。
+  if (NormalizeComponentExpression(code, ops) != component)
     return false;
-  size_t bytes = LastUtf8CharBytes(component);
-  if (bytes == 0 || bytes >= component.size())
+  size_t bytes = LastUtf8CharBytes(code);
+  if (bytes == 0 || bytes >= code.size())
     return false;
-  component.resize(component.size() - bytes);
-  code = component;
+  code.resize(code.size() - bytes);
+  component = NormalizeComponentExpression(code, ops);
   return true;
 }
 
@@ -354,7 +398,7 @@ bool IdsReverseProcessor::TryReplaceVariant(Context* ctx) {
     // 替换的是结果候选（O艹癸 → 葵 → /）：保留前置部件文本用于显示，
     // 异体字由 translator 作为当前结果候选输出。
     std::string expression;
-    for (const auto& existing : st.components)
+    for (const auto& existing : st.codes)
       expression += existing;
     expression += component;
     SaveHybridState(ctx, {}, {});
@@ -362,10 +406,11 @@ bool IdsReverseProcessor::TryReplaceVariant(Context* ctx) {
     ctx->set_input(config_.hybrid.prefix + expression);
   } else {
     // 替换的是待输入原字（O葵/）：把异体字直接作为已加入的部件，
-    // 这样后续输入 - / + / ! 时能正常作用于它。
+    // 这样后续输入操作符时能正常作用于它。
     std::vector<std::string> components = st.components;
     components.push_back(component);
-    std::vector<std::string> codes = components;
+    std::vector<std::string> codes = st.codes;
+    codes.push_back(component);
     std::string input = config_.hybrid.prefix;
     for (const auto& code : codes) {
       input += code;
@@ -393,7 +438,6 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
   const int code = key_event.keycode();
   const bool ctrl = key_event.ctrl();
   const bool alt = key_event.alt();
-  const bool shift = key_event.shift();
 
   if (!IsReverseActive(ctx, config_.hybrid.prefix)) {
     if (!ctx->get_option("ascii_mode") && !ctrl && !alt &&
@@ -450,10 +494,11 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
       // 仅汉字部件表达式可作为未出候选时的待组部件继续运算；
       // ASCII 编码不属于 O 模式操作数，仍交由普通 translator 处理。
       if (!IsComponentCodePending(st.pending, config_) &&
-          IsComponentExpression(st.pending)) {
+          IsComponentExpression(st.pending, config_.operators)) {
         if (!ctx->composition().empty())
           ctx->composition().pop_back();
-        st.components.push_back(st.pending);
+        st.components.push_back(
+            NormalizeComponentExpression(st.pending, config_.operators));
         st.codes.push_back(st.pending);
         SaveHybridState(ctx, st.components, st.codes);
         ctx->PushInput("'");
@@ -483,7 +528,7 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
       }
       ctx->PopInput(pending_bytes);
     } else if (!st.components.empty()) {
-      if (ShortenLastComponentChar(&st)) {
+      if (ShortenLastComponentChar(&st, config_.operators)) {
         SaveHybridState(ctx, st.components, st.codes);
         if (!ctx->composition().empty())
           ctx->composition().pop_back();
@@ -517,26 +562,21 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
 
   bool is_letter = !ctrl && !alt && repr.size() == 1 &&
                    std::isalpha(static_cast<unsigned char>(repr[0]));
-  bool is_component_input = !ctrl && !alt && !repr.empty() &&
-                            HasHanChar(repr) && IsComponentExpression(repr);
+  bool is_component_input =
+      !ctrl && !alt && !repr.empty() && HasHanChar(repr) &&
+      IsComponentExpression(repr, config_.operators);
   bool is_variant =
       !ctrl && !alt && (code == XK_slash || repr == "/" || repr == "slash");
-  bool is_minus =
-      !ctrl && !alt && (code == XK_minus || repr == "minus" || repr == "-");
-  bool is_plus = !ctrl && !alt &&
-                 (code == XK_plus || code == XK_equal || repr == "plus" ||
-                  repr == "equal" || repr == "+" || repr == "=");
-  bool is_exclude = !ctrl && !alt &&
-                    (code == XK_exclam || repr == "!" || repr == "exclam" ||
-                     (code == XK_1 && shift));
+  const char operator_key = MatchesOperatorKey(key_event, config_.operators);
+  bool is_operator = operator_key != '\0';
   bool is_lparen = !ctrl && !alt &&
                    (code == XK_parenleft || repr == "(" || repr == "parenleft");
   bool is_rparen =
       !ctrl && !alt &&
       (code == XK_parenright || repr == ")" || repr == "parenright");
 
-  // 括号分组已移除：忽略括号按键，避免落入标点处理器。
-  if (is_lparen || is_rparen)
+  // 括号分组已移除：忽略括号按键，避免落入标点处理器（配置为操作符时除外）。
+  if (!is_operator && (is_lparen || is_rparen))
     return rime::kAccepted;
 
   if (is_variant) {
@@ -596,7 +636,7 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
   if (MatchesVariantReplaceKey(key_event) && TryReplaceVariant(ctx))
     return rime::kAccepted;
 
-  if (is_letter || is_component_input || is_minus || is_plus || is_exclude) {
+  if (is_letter || is_component_input || is_operator) {
     // 异体字替换后继续输入：确保异体字已作为独立部件存在，
     // 让后续运算作用于它，而不是把它留作 pending 原始输入。
     const std::string variant_result =
@@ -618,12 +658,13 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
         ctx->set_input(config_.hybrid.prefix + display + "'");
       }
     }
-    if (is_minus || is_plus || is_exclude) {
-      char op = is_minus ? '-' : (is_plus ? '+' : '!');
+    if (is_operator) {
+      const std::string& display = config_.operators.Symbol(operator_key);
       HybridState st = ReadHybridState(ctx, config_.hybrid.prefix);
       if (st.pending.empty()) {
-        if (!st.components.empty() && CanApplyRpnOperator(st.components, op)) {
-          AppendRpnOperator(ctx, config_, &st, op);
+        if (!st.components.empty() &&
+            CanApplyRpnOperator(st.components, operator_key)) {
+          AppendRpnOperator(ctx, config_, &st, operator_key);
         }
       } else if (HasHanChar(st.pending)) {
         // 直接汉字表达式尚未确认时，运算符属于该 pending 表达式。
@@ -633,7 +674,7 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
             ctx->composition().back().HasTag(config_.hybrid.tag)) {
           ctx->ClearNonConfirmedComposition();
         }
-        ctx->PushInput(std::string(1, op));
+        ctx->PushInput(display);
       }
       return rime::kAccepted;
     }
@@ -649,12 +690,6 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
       return rime::kAccepted;
     }
     char ch = repr[0];
-    if (is_minus)
-      ch = '-';
-    else if (is_plus)
-      ch = '+';
-    else if (is_exclude)
-      ch = '!';
     // 保留大小写：大写可能是 wanxiang 等方案的辅助码，交给 translator。
     if (ctx->caret_pos() != ctx->input().size())
       ctx->set_caret_pos(ctx->input().size());
@@ -726,22 +761,25 @@ bool IdsReverseSegmentor::Proceed(Segmentation* segmentation) {
       seg.tags.insert(kResultSegmentTag);
     }
   } else {
+    size_t op_len = 0;
+    char op_token =
+        MatchOperatorAt(input, start, config_.operators, &op_len);
     size_t next_quote = input.find('\'', start + 1);
-    char first_char = (start < input.size()) ? input[start] : '\0';
-    if (first_char == '-' || first_char == '+' || first_char == '!') {
+    if (op_token) {
+      size_t op_end = start + op_len;
       bool has_code_after =
-          (start + 1 < input.size()) &&
-          (next_quote == std::string::npos || next_quote > start + 1);
+          (op_end < input.size()) &&
+          (next_quote == std::string::npos || next_quote > op_end);
       if (has_code_after) {
-        seg = Segment(static_cast<int>(start), static_cast<int>(start + 1));
+        seg = Segment(static_cast<int>(start), static_cast<int>(op_end));
         seg.status = Segment::kConfirmed;
         seg.tags.insert("confirmed_component");
-      } else if (start + 1 == input.size()) {
+      } else if (op_end == input.size()) {
         seg = Segment(static_cast<int>(start), static_cast<int>(input.size()));
         seg.tags.insert(config_.hybrid.tag);
         seg.tags.insert(kResultSegmentTag);
       } else {
-        seg = Segment(static_cast<int>(start), static_cast<int>(start + 1));
+        seg = Segment(static_cast<int>(start), static_cast<int>(op_end));
         seg.status = Segment::kConfirmed;
         seg.tags.insert("confirmed_component");
       }
@@ -771,10 +809,12 @@ class HybridFilterTranslation : public rime::PrefetchTranslation {
  public:
   HybridFilterTranslation(an<rime::Translation> translation,
                           Context* ctx,
-                          bool delegated_component)
+                          bool delegated_component,
+                          const ComponentOperators& operators)
       : PrefetchTranslation(translation),
         ctx_(ctx),
-        delegated_component_(delegated_component) {}
+        delegated_component_(delegated_component),
+        operators_(operators) {}
 
   an<Candidate> Peek() override {
     if (exhausted())
@@ -825,7 +865,8 @@ class HybridFilterTranslation : public rime::PrefetchTranslation {
       const bool component_stage = seg.HasTag("hanzi_component");
       if (!component_stage)
         continue;
-      if (next->end() == seg.end && IsComponentExpression(next->text()) &&
+      if (next->end() == seg.end &&
+          IsComponentExpression(next->text(), operators_) &&
           seen_.insert(next->text()).second) {
         cache_.push_back(New<rime::ShadowCandidate>(next, "hanzi_component"));
       }
@@ -836,6 +877,7 @@ class HybridFilterTranslation : public rime::PrefetchTranslation {
  private:
   Context* ctx_;
   bool delegated_component_ = false;
+  ComponentOperators operators_;
   size_t scanned_ = 0;
   rime::hash_set<std::string> seen_;
 };
@@ -887,7 +929,8 @@ an<rime::Translation> IdsReverseFilter::Apply(an<rime::Translation> translation,
   HybridState st = ReadHybridState(ctx, config_.hybrid.prefix);
   bool delegated_component = seg.HasTag("hanzi_component") &&
                              IsComponentCodePending(st.pending, config_);
-  return New<HybridFilterTranslation>(translation, ctx, delegated_component);
+  return New<HybridFilterTranslation>(translation, ctx, delegated_component,
+                                      config_.operators);
 }
 
 }  // namespace ids_reverse

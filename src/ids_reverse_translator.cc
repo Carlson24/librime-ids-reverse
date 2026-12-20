@@ -167,28 +167,26 @@ bool IsComponentCodePoint(uint32_t cp) {
 
 // 完整部件表达式，例如 木木口! / 森木-；按逆波兰后缀解释。
 // 不再接受括号；ASCII 拼音和空白也不属于表达式。
-bool IsComponentExpression(const std::string& text) {
+bool IsComponentExpression(const std::string& text,
+                           const ComponentOperators& ops) {
   if (text.empty())
     return false;
   size_t count = 0;
   bool has_component = false;
   size_t i = 0;
   while (i < text.size()) {
-    unsigned char c = static_cast<unsigned char>(text[i]);
-    if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
+    size_t start = i;
+    uint32_t cp = DecodeNext(text, &i);
+    if (i == start || cp == 0)
       return false;
-    if (c == '+' || c == '-' || c == '!') {
-      ++i;
+    std::string token = text.substr(start, i - start);
+    if (ops.Canonical(token)) {
       ++count;
       if (count > 32)
         return false;
       continue;
     }
-    if (c < 0x80)
-      return false;
-    size_t start = i;
-    uint32_t cp = DecodeNext(text, &i);
-    if (i == start || cp == 0 || !IsComponentCodePoint(cp))
+    if (cp < 0x80 || !IsComponentCodePoint(cp))
       return false;
     has_component = true;
     ++count;
@@ -548,9 +546,10 @@ rime::an<rime::Translation> IdsReverseTranslator::QueryHybrid(
                                  segment.end);
   } else if (!pending.empty() && !IsComponentCodePending(pending, config_)) {
     // O 模式直接汉字检索：不依赖拼音编码或拼写代数。
-    if (!IsComponentExpression(pending))
+    if (!IsComponentExpression(pending, config_.operators))
       return nullptr;
-    std::vector<std::string> tokens = SplitComponentExpression(pending);
+    std::vector<std::string> tokens =
+        SplitComponentExpression(pending, config_.operators);
     if (tokens.empty())
       return nullptr;
     std::vector<std::string> components = st.components;

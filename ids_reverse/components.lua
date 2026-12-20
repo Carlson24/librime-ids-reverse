@@ -20,6 +20,9 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
   local last_utf8_char_bytes = text.last_utf8_char_bytes
   local has_han_char = text.has_han_char
   local is_component_expression = text.is_component_expression
+  local normalize_component_expression = text.normalize_component_expression
+  local operator_display = text.operator_display
+  local match_operator_at = text.match_operator_at
   local build_comment = text.build_comment
   local ids_of_text = text.ids_of_text
 
@@ -75,6 +78,30 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
     return lower(code) == lower(target_code)
   end
 
+  -- 匹配配置中的操作符按键；保留默认 '+' 的 '=' 键及默认 '!' 的 Shift+1 别名。
+  local function matches_operator_key(key_event, ops)
+    if key_event:ctrl() or key_event:alt() then return nil end
+    local repr = key_event:repr()
+    local code = key_event.keycode
+    local shift = key_event:shift()
+    local function exact(symbol)
+      if not symbol or symbol == "" then return false end
+      if repr == symbol then return true end
+      local cp = decode_next(symbol, 0)
+      return cp ~= 0 and cp ~= nil and code == cp
+    end
+    -- 先按配置字符精确匹配，避免默认 '+' 的 '=' 别名抢占自定义的 '=' 操作符。
+    if exact(ops.plus) then return "+" end
+    if exact(ops.minus) then return "-" end
+    if exact(ops.exclude) then return "!" end
+    if ops.plus == "+"
+       and (code == 0x3D or repr == "equal" or repr == "=") then
+      return "+"
+    end
+    if ops.exclude == "!" and code == 0x31 and shift then return "!" end
+    return nil
+  end
+
   local function handle_ids_hotkey(key_event, ctx, env)
     if ctx.composition:empty() then return false end
     if not is_reverse_active(ctx, env.config.hybrid.prefix) then return false end
@@ -118,15 +145,15 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
     ctx:set_property(VARIANTS_RESULT_PROPERTY, variant)
 
     if result_replacement then
-      local expression = table.concat(st.components) .. variant
+      local expression = table.concat(st.codes) .. variant
       save_hybrid_state(ctx, {}, {})
       ctx:clear()
       ctx.input = env.config.hybrid.prefix .. expression
     else
       local components, codes = {}, {}
-      for _, c in ipairs(st.components) do
-        components[#components + 1] = c
-        codes[#codes + 1] = c
+      for i = 1, #st.components do
+        components[#components + 1] = st.components[i]
+        codes[#codes + 1] = st.codes[i] or st.components[i]
       end
       components[#components + 1] = variant
       codes[#codes + 1] = variant
@@ -291,9 +318,10 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
         -- 仅汉字部件表达式可作为未出候选时的待组部件继续运算；
         -- ASCII 编码不属于 O 模式操作数，仍交由普通 translator 处理。
         if not is_component_code_pending(st.pending, env.config)
-           and is_component_expression(st.pending) then
+           and is_component_expression(st.pending, env.config.operator) then
           if not ctx.composition:empty() then ctx.composition:pop_back() end
-          st.components[#st.components + 1] = st.pending
+          st.components[#st.components + 1] = normalize_component_expression(
+            st.pending, env.config.operator)
           st.codes[#st.codes + 1] = st.pending
           save_hybrid_state(ctx, st.components, st.codes)
           ctx:push_input("'")
@@ -321,7 +349,7 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
         end
         return 1
       elseif #st.components > 0 then
-        if shorten_last_component_char(st) then
+        if shorten_last_component_char(st, env.config.operator) then
           save_hybrid_state(ctx, st.components, st.codes)
           if not ctx.composition:empty() then ctx.composition:pop_back() end
           local input = build_hybrid_input(env.config, st.codes)
@@ -356,24 +384,21 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
                       and repr:match("^[A-Za-z]$") ~= nil
     local is_component_input = not ctrl and not alt and repr ~= ""
                                and has_han_char(repr)
-                               and is_component_expression(repr)
+                               and is_component_expression(
+                                     repr, env.config.operator)
     local is_variant = not ctrl and not alt
                        and (code == 0x2F or repr == "/" or repr == "slash")
-    local is_minus = not ctrl and not alt
-                     and (code == 0x2D or repr == "minus" or repr == "-")
-    local is_plus = not ctrl and not alt
-                    and (code == 0x2B or code == 0x3D or repr == "plus"
-                         or repr == "equal" or repr == "+" or repr == "=")
-    local is_exclude = not ctrl and not alt
-                       and (code == 0x21 or repr == "!" or repr == "exclam"
-                            or (code == 0x31 and shift))
+    local operator_key = (not ctrl and not alt)
+                         and matches_operator_key(key_event, env.config.operator)
+                         or nil
+    local is_operator = operator_key ~= nil
     local is_lparen = not ctrl and not alt
                       and (code == 0x28 or repr == "(" or repr == "parenleft")
     local is_rparen = not ctrl and not alt
                       and (code == 0x29 or repr == ")" or repr == "parenright")
 
-    -- 括号分组已移除：吞掉括号键避免透传给标点处理器。
-    if is_lparen or is_rparen then return 1 end
+    -- 括号分组已移除：吞掉括号键避免透传给标点处理器（配置为操作符时除外）。
+    if not is_operator and (is_lparen or is_rparen) then return 1 end
 
     if is_variant then
       ctx:set_property(VARIANTS_RESULT_PROPERTY, "")
@@ -415,7 +440,7 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
       return 1
     end
 
-    if is_letter or is_component_input or is_minus or is_plus or is_exclude then
+    if is_letter or is_component_input or is_operator then
       local variant_result = ctx:get_property(VARIANTS_RESULT_PROPERTY)
       if variant_result ~= "" then
         local st = read_hybrid_state(ctx, env.config.hybrid.prefix)
@@ -431,12 +456,13 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
         end
       end
 
-      if is_minus or is_plus or is_exclude then
-        local op = is_minus and "-" or (is_plus and "+" or "!")
+      if is_operator then
+        local display = operator_display(operator_key, env.config.operator)
         local st = read_hybrid_state(ctx, env.config.hybrid.prefix)
         if st.pending == "" then
-          if #st.components > 0 and rpn_can_apply(st.components, op) then
-            rpn_append(ctx, env, st, op)
+          if #st.components > 0
+             and rpn_can_apply(st.components, operator_key) then
+            rpn_append(ctx, env, st, operator_key)
           end
         elseif has_han_char(st.pending) then
           -- 直接汉字表达式尚未确认时，运算符属于该 pending 表达式。
@@ -445,7 +471,7 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
              and ctx.composition:back():has_tag(env.config.hybrid.tag) then
             ctx:clear_non_confirmed_composition()
           end
-          ctx:push_input(op)
+          ctx:push_input(display)
         end
         return 1
       end
@@ -522,19 +548,21 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
       end
     else
       local next_quote = input:find("'", start + 2, true)
-      local first_char = start < #input and input:sub(start + 1, start + 1) or ""
-      if first_char == "-" or first_char == "+" or first_char == "!" then
-        local has_code_after = (start + 1 < #input)
-                               and (next_quote == nil or next_quote > start + 2)
+      local op_token, op_len =
+          match_operator_at(input, start, env.config.operator)
+      if op_token then
+        local op_end = start + op_len
+        local has_code_after = (op_end < #input)
+                               and (next_quote == nil or next_quote > op_end + 1)
         if has_code_after then
-          seg = Segment(start, start + 1)
+          seg = Segment(start, op_end)
           seg.status = "kConfirmed"
           seg.tags = Set({ "confirmed_component" })
-        elseif start + 1 == #input then
+        elseif op_end == #input then
           seg = Segment(start, #input)
           seg.tags = Set({ env.config.hybrid.tag, RESULT_SEGMENT_TAG })
         else
-          seg = Segment(start, start + 1)
+          seg = Segment(start, op_end)
           seg.status = "kConfirmed"
           seg.tags = Set({ "confirmed_component" })
         end
@@ -703,8 +731,8 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
                                preedit, env.config, ctx)
     elseif pending ~= "" and has_han_char(pending) then
       -- O 模式直接汉字检索：不依赖拼音编码或拼写代数。
-      if not is_component_expression(pending) then return end
-      local tokens = split_component_expression(pending)
+      if not is_component_expression(pending, env.config.operator) then return end
+      local tokens = split_component_expression(pending, env.config.operator)
       if #tokens == 0 then return end
       local components = {}
       for _, c in ipairs(st.components) do components[#components + 1] = c end
@@ -785,7 +813,8 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
       elseif ctx.composition:empty() then
         yield(cand)
       elseif is_comp_seg and cand._start >= seg_start and cand._end <= seg_end
-         and is_component_expression(cand.text) and not seen[cand.text] then
+         and is_component_expression(cand.text, env.config.operator)
+         and not seen[cand.text] then
         seen[cand.text] = true
         yield(ShadowCandidate(cand, "hanzi_component"))
       end

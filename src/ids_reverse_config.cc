@@ -14,6 +14,7 @@
 #include <rime/ticket.h>
 
 #include "ids_store.h"
+#include "ids_text.h"
 
 namespace ids_reverse {
 
@@ -29,6 +30,72 @@ std::string ToLowerAscii(const std::string& s) {
       ch = static_cast<char>(ch + 32);
   }
   return r;
+}
+
+bool IsUnicodeSpace(uint32_t cp) {
+  return cp == 0x00A0 || (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 ||
+         cp == 0x2029 || cp == 0x202F || cp == 0x205F || cp == 0x3000;
+}
+
+// 操作符必须是单个可见字符，且不能与拼音/数字/分隔符/汉字部件混淆。
+bool IsValidOperatorSymbol(const std::string& s) {
+  if (s.empty())
+    return false;
+  size_t i = 0;
+  uint32_t cp = DecodeNext(s, &i);
+  if (cp == 0 || i != s.size() || CpToUtf8(cp) != s)
+    return false;
+  if (cp < 0x20 || cp == 0x20 || (cp >= 0x7F && cp <= 0x9F) || cp == '\'' ||
+      IsUnicodeSpace(cp))
+    return false;
+  if ((cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'Z') ||
+      (cp >= 'a' && cp <= 'z'))
+    return false;
+  if (IsIdc(cp) || IsComponentChar(cp))
+    return false;
+  return true;
+}
+
+void LoadOperators(Config* config,
+                   const std::string& ns,
+                   ReverseConfig* cfg) {
+  ComponentOperators ops;
+  auto read = [&](const char* key, std::string* dst) {
+    std::string value;
+    if (config && config->GetString(ns + "/operator/" + key, &value))
+      *dst = value;
+  };
+  read("plus", &ops.plus);
+  read("minus", &ops.minus);
+  read("exclude", &ops.exclude);
+
+  auto fix = [&](const char* key, std::string* value, const char* fallback) {
+    if (!IsValidOperatorSymbol(*value)) {
+      LOG(WARNING) << "ids_reverse: invalid operator/" << key << " '"
+                   << *value
+                   << "'; expecting one visible non-alphanumeric character; "
+                      "using '"
+                   << fallback << "'";
+      *value = fallback;
+    }
+  };
+  fix("plus", &ops.plus, "+");
+  fix("minus", &ops.minus, "-");
+  fix("exclude", &ops.exclude, "!");
+
+  auto reserved = [&](const std::string& symbol) {
+    return symbol == "/" || symbol == cfg->search.prefix ||
+           symbol == cfg->hybrid.prefix ||
+           (!cfg->variant_trigger.empty() && symbol == cfg->variant_trigger);
+  };
+  if (ops.plus == ops.minus || ops.plus == ops.exclude ||
+      ops.minus == ops.exclude || reserved(ops.plus) || reserved(ops.minus) ||
+      reserved(ops.exclude)) {
+    LOG(WARNING) << "ids_reverse: operator symbols conflict with each other or "
+                    "reserved configuration; falling back to defaults (+ - !)";
+    ops = ComponentOperators{};
+  }
+  cfg->operators = ops;
 }
 
 void LoadDisabledBlocks(Config* config,
@@ -92,6 +159,31 @@ void LoadAlgebra(Config* config,
 }
 
 }  // namespace
+
+const std::string& ComponentOperators::Symbol(char canonical) const {
+  switch (canonical) {
+    case '+':
+      return plus;
+    case '-':
+      return minus;
+    case '!':
+      return exclude;
+    default: {
+      static const std::string empty;
+      return empty;
+    }
+  }
+}
+
+char ComponentOperators::Canonical(const std::string& symbol) const {
+  if (symbol == plus)
+    return '+';
+  if (symbol == minus)
+    return '-';
+  if (symbol == exclude)
+    return '!';
+  return '\0';
+}
 
 bool StartsWith(const std::string& s, const std::string& prefix) {
   return !prefix.empty() && s.size() >= prefix.size() &&
@@ -167,6 +259,8 @@ void LoadReverseConfig(const rime::Ticket& ticket,
     config->variant_replace_key = "Shift+V";
   if (config->max_results <= 0)
     config->max_results = 150;
+
+  LoadOperators(conf, ns, config);
 
   bool v;
   if (conf->GetBool(ns + "/show_pinyin", &v))

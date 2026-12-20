@@ -257,6 +257,10 @@ ids_reverse:
   show_unicode: true
   show_block: true
   ids_format: unicode            # unicode | bracket | plain
+  operator:                      # O 模式后缀运算符，可自定义为单个可见字符
+    plus: "+"                    # 加法（合并两个操作数）
+    minus: "-"                   # 减法
+    exclude: "!"                 # 排除
   variant_trigger: "/"           # O 模式异体字查询触发符，可自定义
   variant_replace_key: "Shift+V" # 用选中异体字替换 preedit 原字
   ids_commit_key: "Control+Shift+I" # 上屏高亮候选的 IDS 结构；留空关闭
@@ -376,8 +380,13 @@ ids_reverse:
   - 有候选：确认当前高亮候选；
   - 无候选且是合法汉字部件表达式：把该表达式作为部件层保留，供继续运算；
   - 无候选且仍是 ASCII 编码：不作为部件保存，继续交给普通 translator 处理。
-- **部件代数一律使用逆波兰后缀表达式**：操作数先入栈，`+` / `=`、`-`、`!`
-  作为后缀运算符作用于栈顶。
+- **部件代数一律使用逆波兰后缀表达式**：操作数先入栈，默认以 `+` / `=`、`-`、`!`
+  作为后缀运算符作用于栈顶。三个运算符可通过 `operator/{plus,minus,exclude}`
+  分别自定义为单个可见字符（如 `;`、`~`、`?`）；配置后表达式解析、preedit 显示和
+  按键触发都改用新符号，默认符号不再保留（`+` 仍为默认值时保留 `=` 键别名）。
+  操作符不能是字母、数字、空白、引号、汉字部件，也不能彼此重复或与 `/`、
+  `search_prefix` / `hybrid_prefix` / `variant_trigger` 冲突；非法或冲突配置会告警
+  并回退默认值。
   - `+` / `=`：合并栈顶两个操作数；
   - `-`：次顶操作数减去栈顶操作数，沿用深层部件递归扣除；
   - `!`：把栈顶操作数整体转为排除项。

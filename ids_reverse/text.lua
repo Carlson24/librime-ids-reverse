@@ -270,18 +270,79 @@ function M.has_han_char(text)
   return false
 end
 
---- 判定是否为完整部件 RPN 表达式（支持 `+` / `-` / `!`，禁止空白、括号和字母）。
-function M.is_component_expression(text, max_chars)
+-- ---------------------------------------------------------------------------
+-- O 模式可配置后缀运算符
+-- ---------------------------------------------------------------------------
+
+M.DEFAULT_OPERATORS = { plus = "+", minus = "-", exclude = "!" }
+
+--- 把配置的运算符显示字符映射为内部规范记号（`+` / `-` / `!`）。
+function M.operator_canonical(token, ops)
+  ops = ops or M.DEFAULT_OPERATORS
+  if token == ops.plus then return "+" end
+  if token == ops.minus then return "-" end
+  if token == ops.exclude then return "!" end
+  return nil
+end
+
+--- 把内部规范记号映射为配置的显示字符。
+function M.operator_display(canonical, ops)
+  ops = ops or M.DEFAULT_OPERATORS
+  if canonical == "+" then return ops.plus end
+  if canonical == "-" then return ops.minus end
+  if canonical == "!" then return ops.exclude end
+  return canonical
+end
+
+--- 若 text 在 0 基字节位置 pos 处是配置的运算符，返回规范记号与字节长度。
+function M.match_operator_at(text, pos, ops)
+  if not text or pos < 0 or pos >= #text then return nil end
+  local cp, nextpos = M.decode_next(text, pos)
+  if cp == 0 or nextpos <= pos then return nil end
+  local token = text:sub(pos + 1, nextpos)
+  local canonical = M.operator_canonical(token, ops)
+  if not canonical then return nil end
+  return canonical, nextpos - pos
+end
+
+--- 把部件表达式中的配置运算符替换为内部规范记号。
+function M.normalize_component_expression(text, ops)
+  local out = {}
+  local i, n = 0, #text
+  while i < n do
+    local old = i
+    local cp
+    cp, i = M.decode_next(text, i)
+    if cp == 0 or i <= old then
+      out[#out + 1] = text:sub(old + 1)
+      break
+    end
+    local token = text:sub(old + 1, i)
+    local canonical = M.operator_canonical(token, ops)
+    out[#out + 1] = canonical or token
+  end
+  return table.concat(out)
+end
+
+--- 判定是否为完整部件 RPN 表达式（支持配置的运算符，禁止空白、括号和字母）。
+function M.is_component_expression(text, ops, max_chars)
+  if type(ops) == "number" then
+    max_chars = ops
+    ops = nil
+  end
   max_chars = max_chars or 32
+  ops = ops or M.DEFAULT_OPERATORS
   if text == "" or max_chars == 0 or M.has_whitespace(text) then return false end
   local count = 0
   local has_component = false
   local i, n = 0, #text
   while i < n do
+    local old = i
     local cp
     cp, i = M.decode_next(text, i)
-    if cp == 0 then return false end
-    if cp == 0x2B or cp == 0x2D or cp == 0x21 then
+    if cp == 0 or i <= old then return false end
+    local token = text:sub(old + 1, i)
+    if M.operator_canonical(token, ops) then
       count = count + 1
     else
       if not M.is_component_char(cp) then return false end

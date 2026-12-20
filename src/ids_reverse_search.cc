@@ -14,6 +14,7 @@
 #include <string_view>
 #include <utility>
 
+#include "ids_reverse_config.h"
 #include "ids_reverse_input.h"
 #include "ids_store.h"
 #include "ids_text.h"
@@ -2694,23 +2695,24 @@ bool EvaluateRpnLayers(IdsStore& store,
 }  // namespace
 
 std::vector<std::string> SplitComponentExpression(
-    const std::string& expression) {
+    const std::string& expression,
+    const ComponentOperators& ops) {
   std::vector<std::string> tokens;
   size_t i = 0;
   while (i < expression.size()) {
-    char c = expression[i];
-    if (c == '+' || c == '-' || c == '!') {
-      tokens.emplace_back(1, c);
-      ++i;
-      continue;
-    }
-    if (static_cast<unsigned char>(c) < 0x80)
-      return {};
     size_t start = i;
     uint32_t cp = DecodeNext(expression, &i);
-    if (i == start || cp == 0 || !IsComponentChar(cp))
+    if (i == start || cp == 0)
       return {};
-    tokens.push_back(expression.substr(start, i - start));
+    std::string token = expression.substr(start, i - start);
+    char canonical = ops.Canonical(token);
+    if (canonical) {
+      tokens.emplace_back(1, canonical);
+      continue;
+    }
+    if (cp < 0x80 || !IsComponentChar(cp))
+      return {};
+    tokens.push_back(std::move(token));
   }
   return tokens;
 }

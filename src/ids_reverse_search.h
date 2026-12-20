@@ -14,6 +14,7 @@ namespace ids_reverse {
 
 class IdsStore;
 class InputCodec;
+struct ComponentOperators;
 
 // 不应继续拆分的原子部件集合，数据生成器与运行时共用。
 const rime::hash_set<std::string>& AtomicComponents();
@@ -34,8 +35,10 @@ std::vector<uint32_t> SearchHybrid(IdsStore& store,
                                    size_t max_results,
                                    const rime::hash_set<int>* disabled_blocks);
 
-// 把汉字部件表达式拆为部件字符与后缀运算符 token；非法字符返回空。
-std::vector<std::string> SplitComponentExpression(const std::string& expression);
+// 把汉字部件表达式拆为部件字符与规范后缀运算符 token；非法字符返回空。
+std::vector<std::string> SplitComponentExpression(
+    const std::string& expression,
+    const ComponentOperators& ops);
 
 // pending 编码对应的部件单字候选（自包含，不依赖外部拼音翻译器）。
 // 完整单音节返回全部字符（不按 limit 截断）；前缀匹配仍受 limit 限制。
