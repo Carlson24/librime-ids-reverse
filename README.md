@@ -21,9 +21,9 @@ librime 插件：**部件检字（IDS 模糊搜字）翻译器**，C++ 原生实
   O 模式只检索汉字部件，不读取该配置；其拼音输入由当前方案自身的 translator
   处理。
 
-> 配置使用双组键：I 模式读 `search_prefix` / `search_tag` / `search_tips`，
-> O 模式读 `hybrid_prefix` / `hybrid_tag` / `hybrid_tips`。旧版顶层的
-> `prefix` / `tag` / `tips` 已不再读取。
+> 配置中 `tag` 为 I / O 模式共用的段落标签；I 模式读 `search_prefix` /
+> `search_tips`，O 模式读 `hybrid_prefix` / `hybrid_tips`。旧版
+> `search_tag` / `hybrid_tag` 已移除。
 >
 > O 模式的部件代数只支持逆波兰后缀表达式。旧的中缀写法、括号分组、
 > `algebra_notation` 配置以及“可减部件”提示均已移除。
@@ -80,7 +80,7 @@ POST → COLD → VAR → ID2CP`。Section 5（ALTS）和 8（COMPSET）保留�
 | `ids_reverse_translator` | translator | I 模式部首拼音检字、O 模式结果检索；部件候选交给普通 translator |
 | `ids_reverse_filter` | filter | I 模式前缀抑制、O 模式单字过滤与去重 |
 
-两种模式共用配置命名空间 `ids_reverse`，只有 `prefix` / `tag` / `tips`
+两种模式共用配置命名空间 `ids_reverse` 和统一的 `tag`，只有 `prefix` / `tips`
 按 `search_` / `hybrid_` 前缀区分。
 
 ---
@@ -266,12 +266,12 @@ ids_reverse:
   ids_commit_key: "Control+Shift+I" # 上屏高亮候选的 IDS 结构；留空关闭
   # disabled_blocks: [扩A, 扩展B]
 
+  tag: ids_reverse
+
   search_prefix: "I"
-  search_tag: ids_reverse_search
   search_tips: "〔部首拼音检字〕"
 
   hybrid_prefix: "O"
-  hybrid_tag: ids_reverse_hybrid
   hybrid_tips: "〔汉字部件检字〕"
 ```
 
@@ -346,7 +346,7 @@ ids_reverse:
 - I 模式使用 `ids_reverse/algebra`：全拼下直接写 `Ikou3hao4`；flypy 下写
   `Ikz3hc4`，而 `Ikou3hao4` 会被严格拒绝。
 - 单独的 `I` 只显示提示候选，由 filter 清空其他翻译器的候选。
-- 使用 `search_prefix`、`search_tag`、`search_tips`。
+- 使用 `search_prefix`、`search_tips`（共用 `tag`）。
 - 检索结果按原始字形命中、精确结构（顺序匹配优先）、结构分（顶层与原子
   两种表示取较高分）、字频排序。
 
@@ -427,7 +427,7 @@ ids_reverse:
   得到 `葵` 后按 `/`，再选 `𦷡` 并替换，preedit 变为 `O艹癸𦷡`。替换后异体字会
   作为当前结果/部件存在：按空格直接上屏；继续输入运算符时，会以该异体字为
   部件继续运算，例如 `O葵/` 替换后输入 `亻-`。
-- 使用 `hybrid_prefix`、`hybrid_tag`、`hybrid_tips`。
+- 使用 `hybrid_prefix`、`hybrid_tips`（共用 `tag`）。
 - **原始字形优先**：候选 `LEAVES` 中保留的原始字形与查询部件精确匹配时优先显示，
   例如 `O纟目少` 首选 `缈`，`O龙` 优先含 `龙` 的字而不是 `龍`。原始字形命中相同
   时再按结构分、字频兜底。
@@ -489,11 +489,10 @@ patch:
     variant_trigger: "/"
     variant_replace_key: "Shift+V"
     ids_commit_key: "Control+Shift+I"
+    tag: ids_reverse
     search_prefix: "I"
-    search_tag: ids_reverse_search
     search_tips: "〔部首拼音检字〕"
     hybrid_prefix: "O"
-    hybrid_tag: ids_reverse_hybrid
     hybrid_tips: "〔汉字部件检字〕"
 ```
 

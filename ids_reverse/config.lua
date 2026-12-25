@@ -59,10 +59,9 @@ local function create_config_module(text, store_mod, codec_mod)
   --- 返回插件默认配置表。
   function M.default_config()
     return {
-      search = { prefix = "I", tag = "ids_reverse_search",
-                 tips = "〔部首拼音检字〕" },
-      hybrid = { prefix = "O", tag = "ids_reverse_hybrid",
-                 tips = "〔汉字部件检字〕" },
+      search = { prefix = "I", tips = "〔部首拼音检字〕" },
+      hybrid = { prefix = "O", tips = "〔汉字部件检字〕" },
+      tag = "ids_reverse",
       data_path = "ids_data.bin",
       custom_path = "",
       algebra = {},
@@ -125,11 +124,10 @@ local function create_config_module(text, store_mod, codec_mod)
     end
 
     cfg.search.prefix = get_s("search_prefix", cfg.search.prefix)
-    cfg.search.tag = get_s("search_tag", cfg.search.tag)
     cfg.search.tips = get_s("search_tips", cfg.search.tips)
     cfg.hybrid.prefix = get_s("hybrid_prefix", cfg.hybrid.prefix)
-    cfg.hybrid.tag = get_s("hybrid_tag", cfg.hybrid.tag)
     cfg.hybrid.tips = get_s("hybrid_tips", cfg.hybrid.tips)
+    cfg.tag = get_s("tag", cfg.tag)
     if cfg.search.prefix == cfg.hybrid.prefix then
       log_error("ids_reverse: search_prefix 与 hybrid_prefix 相同（'"
                 .. cfg.search.prefix .. "'），search 模式优先")
@@ -311,7 +309,7 @@ local function create_config_module(text, store_mod, codec_mod)
     end
     if not ctx.composition:empty() then
       local sep = ctx.composition:back()
-      sep.tags = Set({ env.config.hybrid.tag, M.RESULT_SEGMENT_TAG })
+      sep.tags = Set({ env.config.tag, M.RESULT_SEGMENT_TAG })
       sep.status = "kVoid"
     end
     ctx.input = ctx.input
@@ -420,7 +418,7 @@ local function create_config_module(text, store_mod, codec_mod)
   --- 将合法后缀运算符作为一个独立层追加到 O 模式输入与状态中。
   function M.rpn_append(ctx, env, st, op)
     if not ctx.composition:empty()
-       and ctx.composition:back():has_tag(env.config.hybrid.tag) then
+       and ctx.composition:back():has_tag(env.config.tag) then
       ctx:clear_non_confirmed_composition()
     end
     local display = operator_display(op, env.config.operator)

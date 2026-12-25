@@ -476,7 +476,7 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
           -- 直接汉字表达式尚未确认时，运算符属于该 pending 表达式。
           if ctx.caret_pos ~= #ctx.input then ctx.caret_pos = #ctx.input end
           if not ctx.composition:empty()
-             and ctx.composition:back():has_tag(env.config.hybrid.tag) then
+             and ctx.composition:back():has_tag(env.config.tag) then
             ctx:clear_non_confirmed_composition()
           end
           ctx:push_input(display)
@@ -487,7 +487,7 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
       if is_component_input then
         if ctx.caret_pos ~= #ctx.input then ctx.caret_pos = #ctx.input end
         if not ctx.composition:empty()
-           and ctx.composition:back():has_tag(env.config.hybrid.tag) then
+           and ctx.composition:back():has_tag(env.config.tag) then
           ctx:clear_non_confirmed_composition()
         end
         ctx:set_property(VARIANTS_PROPERTY, "")
@@ -498,7 +498,7 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
       -- 保留原始大小写（如万象辅助码等大写按键需求），交给后续 segmentor/translator 处理。
       if ctx.caret_pos ~= #ctx.input then ctx.caret_pos = #ctx.input end
       if not ctx.composition:empty()
-         and ctx.composition:back():has_tag(env.config.hybrid.tag) then
+         and ctx.composition:back():has_tag(env.config.tag) then
         ctx:clear_non_confirmed_composition()
       end
       ctx:set_property(VARIANTS_PROPERTY, "")
@@ -526,7 +526,7 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
     if start == 0 and (not ctx or not ctx:get_option("ascii_mode"))
        and starts_with(input, env.config.search.prefix) then
       local seg = Segment(0, #input)
-      seg.tags = Set({ env.config.search.tag })
+      seg.tags = Set({ env.config.tag })
       seg.prompt = env.config.search.tips
       if not segmentation:add_segment(seg) then return true end
       if not segmentation:empty() then
@@ -550,9 +550,9 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
     elseif is_prefix then
       seg = Segment(start, #input)
       if start == 0 then
-        seg.tags = Set({ env.config.hybrid.tag })
+        seg.tags = Set({ env.config.tag })
       else
-        seg.tags = Set({ env.config.hybrid.tag, RESULT_SEGMENT_TAG })
+        seg.tags = Set({ env.config.tag, RESULT_SEGMENT_TAG })
       end
     else
       local next_quote = input:find("'", start + 2, true)
@@ -568,7 +568,7 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
           seg.tags = Set({ "confirmed_component" })
         elseif op_end == #input then
           seg = Segment(start, #input)
-          seg.tags = Set({ env.config.hybrid.tag, RESULT_SEGMENT_TAG })
+          seg.tags = Set({ env.config.tag, RESULT_SEGMENT_TAG })
         else
           seg = Segment(start, op_end)
           seg.status = "kConfirmed"
@@ -664,7 +664,7 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
   local function query_hybrid(segment, env)
     local ctx = env.engine.context
     if not ctx or not is_reverse_active(ctx, env.config.hybrid.prefix) then return end
-    local has_hybrid = segment:has_tag(env.config.hybrid.tag)
+    local has_hybrid = segment:has_tag(env.config.tag)
     local has_component = segment:has_tag("hanzi_component")
     if not has_hybrid and not has_component then return end
 
@@ -758,7 +758,8 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
   end
 
   local function translator_func(input, segment, env)
-    if segment:has_tag(env.config.search.tag) then
+    if segment:has_tag(env.config.tag)
+       and starts_with(input, env.config.search.prefix) then
       query_search(input, segment, env)
     else
       query_hybrid(segment, env)

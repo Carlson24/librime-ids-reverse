@@ -117,7 +117,7 @@ void AppendRpnOperator(Context* ctx,
   const std::string& display = config.operators.Symbol(op);
   const std::string shown = display.empty() ? token : display;
   if (!ctx->composition().empty() &&
-      ctx->composition().back().HasTag(config.hybrid.tag)) {
+      ctx->composition().back().HasTag(config.tag)) {
     ctx->ClearNonConfirmedComposition();
   }
   st->components.push_back(token);
@@ -141,7 +141,7 @@ void RetagLastSegmentForTranslation(Context* ctx, const ReverseConfig& config) {
   if (!ctx->composition().empty()) {
     Segment& sep = ctx->composition().back();
     sep.tags.clear();
-    sep.tags.insert(config.hybrid.tag);
+    sep.tags.insert(config.tag);
     sep.tags.insert(kResultSegmentTag);
     sep.status = Segment::kVoid;
   }
@@ -679,7 +679,7 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
         if (ctx->caret_pos() != ctx->input().size())
           ctx->set_caret_pos(ctx->input().size());
         if (!ctx->composition().empty() &&
-            ctx->composition().back().HasTag(config_.hybrid.tag)) {
+            ctx->composition().back().HasTag(config_.tag)) {
           ctx->ClearNonConfirmedComposition();
         }
         ctx->PushInput(display);
@@ -690,7 +690,7 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
       if (ctx->caret_pos() != ctx->input().size())
         ctx->set_caret_pos(ctx->input().size());
       if (!ctx->composition().empty() &&
-          ctx->composition().back().HasTag(config_.hybrid.tag)) {
+          ctx->composition().back().HasTag(config_.tag)) {
         ctx->ClearNonConfirmedComposition();
       }
       ctx->set_property(kVariantsProperty, "");
@@ -702,7 +702,7 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
     if (ctx->caret_pos() != ctx->input().size())
       ctx->set_caret_pos(ctx->input().size());
     if (!ctx->composition().empty() &&
-        ctx->composition().back().HasTag(config_.hybrid.tag)) {
+        ctx->composition().back().HasTag(config_.tag)) {
       ctx->ClearNonConfirmedComposition();
     }
     ctx->set_property(kVariantsProperty, "");
@@ -734,7 +734,7 @@ bool IdsReverseSegmentor::Proceed(Segmentation* segmentation) {
   if (start == 0 && (!ctx || !ctx->get_option("ascii_mode")) &&
       StartsWith(input, config_.search.prefix)) {
     Segment seg(0, static_cast<int>(input.size()));
-    seg.tags.insert(config_.search.tag);
+    seg.tags.insert(config_.tag);
     seg.prompt = config_.search.tips;
     if (!segmentation->AddSegment(seg))
       return true;
@@ -763,9 +763,9 @@ bool IdsReverseSegmentor::Proceed(Segmentation* segmentation) {
   } else if (is_prefix) {
     seg = Segment(static_cast<int>(start), static_cast<int>(input.size()));
     if (start == 0) {
-      seg.tags.insert(config_.hybrid.tag);
+      seg.tags.insert(config_.tag);
     } else {
-      seg.tags.insert(config_.hybrid.tag);
+      seg.tags.insert(config_.tag);
       seg.tags.insert(kResultSegmentTag);
     }
   } else {
@@ -784,7 +784,7 @@ bool IdsReverseSegmentor::Proceed(Segmentation* segmentation) {
         seg.tags.insert("confirmed_component");
       } else if (op_end == input.size()) {
         seg = Segment(static_cast<int>(start), static_cast<int>(input.size()));
-        seg.tags.insert(config_.hybrid.tag);
+        seg.tags.insert(config_.tag);
         seg.tags.insert(kResultSegmentTag);
       } else {
         seg = Segment(static_cast<int>(start), static_cast<int>(op_end));

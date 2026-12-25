@@ -16,10 +16,9 @@ struct Ticket;
 
 namespace ids_reverse {
 
-// 单个检字模式的配置：仅 tag / prefix / tips 按模式区分。
+// 单个检字模式的配置：prefix / tips 按模式区分。
 struct ReverseModeConfig {
   std::string prefix;
-  std::string tag;
   std::string tips;
 };
 
@@ -38,9 +37,11 @@ struct ComponentOperators {
 // ids_reverse 命名空间下的全部配置。
 struct ReverseConfig {
   // I 模式（部首拼音检字）的触发配置。
-  ReverseModeConfig search{"I", "ids_reverse_search", "〔部首拼音检字〕"};
+  ReverseModeConfig search{"I", "〔部首拼音检字〕"};
   // O 模式（汉字部件检索，拼音/输入码委托普通 translator）的触发配置。
-  ReverseModeConfig hybrid{"O", "ids_reverse_hybrid", "〔汉字部件检字〕"};
+  ReverseModeConfig hybrid{"O", "〔汉字部件检字〕"};
+  // I / O 模式共用的段落标签。
+  std::string tag = "ids_reverse";
 
   std::string data_path = "ids_data.bin";
   std::string custom_path;

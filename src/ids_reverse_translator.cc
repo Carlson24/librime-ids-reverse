@@ -457,7 +457,7 @@ rime::an<rime::Translation> IdsReverseTranslator::QueryHybrid(
   rime::Context* ctx = engine_ ? engine_->context() : nullptr;
   if (!ctx || !IsReverseActive(ctx, config_.hybrid.prefix))
     return nullptr;
-  bool has_mode = segment.HasTag(config_.hybrid.tag);
+  bool has_mode = segment.HasTag(config_.tag);
   bool has_component = segment.HasTag("hanzi_component");
   if (!has_mode && !has_component)
     return nullptr;
@@ -571,7 +571,8 @@ rime::an<rime::Translation> IdsReverseTranslator::QueryHybrid(
 rime::an<rime::Translation> IdsReverseTranslator::Query(
     const std::string& input,
     const rime::Segment& segment) {
-  if (segment.HasTag(config_.search.tag))
+  if (segment.HasTag(config_.tag) &&
+      StartsWith(input, config_.search.prefix))
     return QuerySearch(input, segment);
   return QueryHybrid(segment);
 }

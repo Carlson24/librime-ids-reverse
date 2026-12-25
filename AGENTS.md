@@ -184,19 +184,20 @@ It reads its inputs from `data/` and writes `data/ids_index.txt`,
 ### Components and configuration
 
 All four components share one namespace (`ids_reverse` by default, overridable
-by the ticket namespace). Shared settings live at the top level; only
-`prefix`, `tag`, and `tips` are split into `search_*` and `hybrid_*`.
+by the ticket namespace), one shared segment tag (`tag`, default `ids_reverse`),
+and shared settings at the top level; only `prefix` and `tips` are split into
+`search_*` and `hybrid_*`.
 
 - I mode (部首拼音检字) = **search**: `search_prefix` (default `I`),
-  `search_tag`, `search_tips` (`〔部首拼音检字〕`). Accepts only ASCII code
-  strings; `I木口` is unsupported.
+  `search_tips` (`〔部首拼音检字〕`). Accepts only ASCII code strings; `I木口`
+  is unsupported.
 - O mode (部件/汉字检字) = **hybrid**: `hybrid_prefix` (default `O`),
-  `hybrid_tag`, `hybrid_tips`. Direct Hanzi expressions and postfix component
-  algebra (`+`/`-`/`!`) are evaluated without any spelling codec. Pure-ASCII
-  pending input is delegated to the normal translator.
+  `hybrid_tips`. Direct Hanzi expressions and postfix component algebra
+  (`+`/`-`/`!`) are evaluated without any spelling codec. Pure-ASCII pending
+  input is delegated to the normal translator.
 
-If both prefixes are equal, search mode wins. Top-level `prefix`/`tag`/`tips`
-are no longer read.
+If both prefixes are equal, search mode wins. Legacy `search_tag` /
+`hybrid_tag` / top-level `prefix` / `tips` are not read.
 
 - Input encoding (I mode only): `algebra` is a list of Rime spelling-algebra
   rules. Empty means identity/tone-numbered full pinyin (e.g. `mu4`,
@@ -234,7 +235,7 @@ O mode never constructs or passes an `InputCodec` into `SearchHybrid`.
 
 1. `IdsReverseProcessor` accepts the leading `search_prefix` when idle and not
    in `ascii_mode`, pushing it into the context (without entering O mode).
-2. `IdsReverseSegmentor` tags the whole input with `search_tag` and
+2. `IdsReverseSegmentor` tags the whole input with the shared `tag` and
    `search_tips`.
 3. `IdsReverseTranslator::QuerySearch` strips the prefix. Empty query yields a
    tips-only candidate; otherwise `SearchComponents` parses the remaining
@@ -305,7 +306,9 @@ a single character.
   candidates itself.
 - **Segmentor**: emits the prefix segment, confirmed component segments, and a
   pending `hanzi_component` segment; operators get confirmed segments.
-- **Translator** (`QueryHybrid`), in order: variant-result stage, variant query,
+- **Translator**: segments carrying the shared `tag` are dispatched to
+  `QuerySearch` when the input starts with `search_prefix`, otherwise to
+  `QueryHybrid`. `QueryHybrid`, in order: variant-result stage, variant query,
   results for selected components, direct Hanzi pending expressions. Pure-ASCII
   pending codes are delegated to the normal translator and produce no ids
   candidates.

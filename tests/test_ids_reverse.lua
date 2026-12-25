@@ -454,6 +454,23 @@ local op_cfg = I.load_config({
 })
 ok(op_cfg.operator.plus == ";" and op_cfg.operator.minus == "~"
    and op_cfg.operator.exclude == "?", "嵌套 operator 配置读取")
+ok(def_cfg.tag == "ids_reverse", "统一 tag 默认 ids_reverse")
+ok(I.load_config({
+  engine = { schema = { config = mock_config({
+    ["ids_reverse/tag"] = "custom_tag",
+  }) } },
+}).tag == "custom_tag", "统一 tag 配置读取")
+ok((function()
+  local legacy = I.load_config({
+    engine = { schema = { config = mock_config({
+      ["ids_reverse/search_tag"] = "legacy_search",
+      ["ids_reverse/hybrid_tag"] = "legacy_hybrid",
+    }) } },
+  })
+  return legacy.tag == "ids_reverse"
+     and legacy.search.tag == nil
+     and legacy.hybrid.tag == nil
+end)(), "旧 search_tag/hybrid_tag 已移除")
 local invalid_cfg = I.load_config({
   engine = { schema = { config = mock_config({
     ["ids_reverse/operator/plus"] = "ab",
