@@ -120,6 +120,13 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
     return true
   end
 
+  -- 内部重建输入时屏蔽 on_update 的外部清空清理，避免误删刚写入的状态/属性。
+  local function reset_context(ctx, env)
+    env.resetting = true
+    ctx:clear()
+    env.resetting = false
+  end
+
   local function try_replace_variant(ctx, env)
     if not ctx or not is_reverse_active(ctx, env.config.hybrid.prefix) then
       return false
@@ -147,7 +154,7 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
     if result_replacement then
       local expression = table.concat(st.codes) .. variant
       save_hybrid_state(ctx, {}, {})
-      ctx:clear()
+      reset_context(ctx, env)
       ctx.input = env.config.hybrid.prefix .. expression
     else
       local components, codes = {}, {}
@@ -158,7 +165,7 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
       components[#components + 1] = variant
       codes[#codes + 1] = variant
       save_hybrid_state(ctx, components, codes)
-      ctx:clear()
+      reset_context(ctx, env)
       ctx.input = build_hybrid_input(env.config, codes)
     end
     return true
@@ -214,6 +221,7 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
   end
 
   local function on_update(ctx, env)
+    if env.resetting then return end
     if not is_reverse_active(ctx, env.config.hybrid.prefix) then
       leave_o_mode(ctx)
       if ctx.input == "" then
@@ -425,7 +433,7 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
           local component = st.components[1]
           ctx:set_property(VARIANTS_PROPERTY, component)
           save_hybrid_state(ctx, {}, {})
-          ctx:clear()
+          reset_context(ctx, env)
           ctx.input = env.config.hybrid.prefix .. component
                       .. env.config.variant_trigger
           return 1
@@ -451,7 +459,7 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
         if not already_component then
           local display = st.pending ~= "" and st.pending or variant_result
           save_hybrid_state(ctx, { variant_result }, { display })
-          ctx:clear()
+          reset_context(ctx, env)
           ctx.input = env.config.hybrid.prefix .. display .. "'"
         end
       end

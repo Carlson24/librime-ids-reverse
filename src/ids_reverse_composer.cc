@@ -285,7 +285,15 @@ void IdsReverseProcessor::OnSelectAfter(Context* ctx) {
     ctx->set_option("_auto_commit", true);
 }
 
+void IdsReverseProcessor::ResetContext(Context* ctx) {
+  resetting_ = true;
+  ctx->Clear();
+  resetting_ = false;
+}
+
 void IdsReverseProcessor::OnUpdate(Context* ctx) {
+  if (resetting_)
+    return;
   if (!IsReverseActive(ctx, config_.hybrid.prefix)) {
     if (saved_auto_commit_) {
       saved_auto_commit_ = false;
@@ -402,7 +410,7 @@ bool IdsReverseProcessor::TryReplaceVariant(Context* ctx) {
       expression += existing;
     expression += component;
     SaveHybridState(ctx, {}, {});
-    ctx->Clear();
+    ResetContext(ctx);
     ctx->set_input(config_.hybrid.prefix + expression);
   } else {
     // 替换的是待输入原字（O葵/）：把异体字直接作为已加入的部件，
@@ -417,7 +425,7 @@ bool IdsReverseProcessor::TryReplaceVariant(Context* ctx) {
       input += "'";
     }
     SaveHybridState(ctx, components, codes);
-    ctx->Clear();
+    ResetContext(ctx);
     ctx->set_input(input);
   }
   return true;
@@ -621,7 +629,7 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
         const std::string component = st.components[0];
         ctx->set_property(kVariantsProperty, component);
         SaveHybridState(ctx, {}, {});
-        ctx->Clear();
+        ResetContext(ctx);
         ctx->set_input(config_.hybrid.prefix + component +
                        config_.variant_trigger);
         return rime::kAccepted;
@@ -654,7 +662,7 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
         if (display.empty())
           display = variant_result;
         SaveHybridState(ctx, {variant_result}, {display});
-        ctx->Clear();
+        ResetContext(ctx);
         ctx->set_input(config_.hybrid.prefix + display + "'");
       }
     }

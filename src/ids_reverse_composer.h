@@ -30,6 +30,7 @@ class IdsReverseProcessor : public rime::Processor {
   void OnSelectBefore(rime::Context* ctx);
   void OnSelectAfter(rime::Context* ctx);
   void OnUpdate(rime::Context* ctx);
+  void ResetContext(rime::Context* ctx);
   bool HandleIdsHotkey(const rime::KeyEvent& key_event, rime::Context* ctx);
   bool MatchesKeyEvent(const rime::KeyEvent& key_event,
                        const rime::KeyEvent& target) const;
@@ -47,6 +48,7 @@ class IdsReverseProcessor : public rime::Processor {
   std::string selected_component_;
   std::string selected_tail_;
   bool saved_auto_commit_ = false;
+  bool resetting_ = false;
   rime::KeyEvent variant_replace_key_;
   bool has_variant_replace_key_ = false;
   rime::KeyEvent ids_commit_key_;
