@@ -197,9 +197,9 @@ bool IsComponentExpression(const std::string& text,
 }
 
 const char* kBlockNames[17] = {
-    "基本",     "扩A",      "扩B",      "扩C",  "扩D", "扩E",
-    "扩F",      "扩G",      "扩H",      "扩I",  "扩J", "兼容区",
-    "兼容补充", "部首补充", "康熙部首", "笔画", "CJK"};
+    "基本",     "扩A",      "扩B",      "扩C",  "扩D",     "扩E",
+    "扩F",      "扩G",      "扩H",      "扩I",  "扩J",     "兼容区",
+    "兼容补充", "部首补充", "康熙部首", "笔画", "符号标点"};
 
 std::string BuildComment(IdsStore& store,
                          uint32_t id,
@@ -230,6 +230,20 @@ std::string BuildComment(IdsStore& store,
   }
   if (show_block) {
     const char* bname = hot.block < 17 ? kBlockNames[hot.block] : "基本";
+    if (hot.block == 16) {
+      if (cp >= 0x30A0 && cp <= 0x30FF)
+        bname = "片假名";
+      else if (cp >= 0x3040 && cp <= 0x309F)
+        bname = "平假名";
+      else if (cp >= 0x3000 && cp <= 0x303F)
+        bname = "符号标点";
+      else if (cp >= 0x25A0 && cp <= 0x25FF)
+        bname = "几何图形";
+      else if (cp >= 0x2B730 && cp <= 0x2B73F)
+        bname = "扩C";
+      else if (cp >= 0x2B810 && cp <= 0x2B81F)
+        bname = "扩D";
+    }
     parts.push_back(bname);
   }
   return Join(parts, " ");
@@ -437,6 +451,7 @@ void IdsReverseTranslator::BuildVariantCandidates(
     return;
   }
 
+  // 按 ids_data.bin 中预排好的“权威源共识度 + 关系纯度”顺序输出。
   for (uint16_t i = 0; i < n; ++i) {
     uint32_t vid = variants[i];
     if (vid >= store.num_chars())
@@ -537,6 +552,17 @@ rime::an<rime::Translation> IdsReverseTranslator::QueryHybrid(
                              translation.get());
     }
   } else if (pending.empty() && !st.components.empty()) {
+    if (st.components.size() == 2 && st.components[1] == "=") {
+      const std::string& base = st.components[0];
+      size_t pos = 0;
+      uint32_t cp = DecodeNext(base, &pos);
+      if (cp && pos == base.size() && cp >= 0x80) {
+        uint32_t base_id = store.IdOfCp(cp);
+        BuildVariantCandidates(store, base_id, base, "\t", segment,
+                               translation.get());
+        return translation;
+      }
+    }
     std::vector<uint32_t> results = SearchHybrid(
         store, st.components, config_.max_results,
         config_.disabled_blocks_enabled ? &config_.disabled_blocks : nullptr);

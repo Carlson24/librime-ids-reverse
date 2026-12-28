@@ -46,6 +46,9 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
   local shorten_last_component_char = config_mod.shorten_last_component_char
   local build_hybrid_input = config_mod.build_hybrid_input
   local has_variants = config_mod.has_variants
+  local is_single_char_decomp_trigger = config_mod.is_single_char_decomp_trigger
+  local is_single_char_decomp_state = config_mod.is_single_char_decomp_state
+  local is_single_char_variant_state = config_mod.is_single_char_variant_state
   local enter_o_mode = config_mod.enter_o_mode
   local leave_o_mode = config_mod.leave_o_mode
   local selected_segment = config_mod.selected_segment
@@ -125,6 +128,52 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
     env.resetting = true
     ctx:clear()
     env.resetting = false
+  end
+
+  local function matches_replace_digit_mod(ctrl, alt, shift, mod)
+    if not mod or mod == "" then return false end
+    local m = mod:lower()
+    if m == "control" or m == "ctrl" then
+      return ctrl and not alt and not shift
+    elseif m == "alt" then
+      return alt and not ctrl and not shift
+    elseif m == "shift" then
+      return shift and not ctrl and not alt
+    end
+    return false
+  end
+
+  local function matches_variant_op_key(key_event, ops)
+    local sym = ops and ops.variant or "="
+    if sym == "" then return false end
+    local repr = key_event:repr()
+    if repr == sym then return true end
+    local code = key_event.keycode
+    if sym == "=" and (code == 0x3D or repr == "equal") then return true end
+    return false
+  end
+
+  local function try_replace_composition(ctx, env, index)
+    if not ctx or not is_reverse_active(ctx, env.config.hybrid.prefix) then
+      return false
+    end
+    if not ctx:has_menu() or ctx.composition:empty() then return false end
+    local seg = ctx.composition:back()
+    if not seg or not seg.menu then return false end
+    seg.menu:prepare(index + 1)
+    local cand = seg:get_candidate_at(index)
+    if not cand or cand.text == "" then return false end
+    local genuine = cand:get_genuine()
+    local text = genuine and genuine.text or cand.text
+    if text == "" or not has_han_char(text) then return false end
+
+    reset_context(ctx, env)
+    save_hybrid_state(ctx, { text }, { text })
+    local input = env.config.hybrid.prefix .. text .. "'"
+    ctx.input = input
+    ctx.caret_pos = #input
+    enter_o_mode(ctx)
+    return true
   end
 
   local function try_replace_variant(ctx, env)
@@ -244,6 +293,9 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
       function(c) on_update(c, env) end)
     if _G.KeyEvent and env.config.variant_replace_key ~= "" then
       env.variant_key = _G.KeyEvent(env.config.variant_replace_key)
+    end
+    if _G.KeyEvent and env.config.replace_key and env.config.replace_key ~= "" then
+      env.replace_key = _G.KeyEvent(env.config.replace_key)
     end
     if _G.KeyEvent and env.config.ids_commit_key ~= "" then
       env.ids_commit_key = _G.KeyEvent(env.config.ids_commit_key)
@@ -388,6 +440,31 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
       return 2
     end
 
+    -- <replace_digit_modifier>+1~9（默认 Ctrl+1~9）：把当前页第 N 个候选直接拉入编码区，替换原内容。
+    if matches_replace_digit_mod(ctrl, alt, shift, env.config.replace_digit_modifier)
+       and code >= 0x31 and code <= 0x39 then
+      if ctx:has_menu() and not ctx.composition:empty() then
+        local seg = ctx.composition:back()
+        local schema = env.engine and env.engine.schema
+        local page_size = schema and schema.page_size or 5
+        if not page_size or page_size <= 0 then page_size = 5 end
+        local page_start = math.floor(seg.selected_index / page_size) * page_size
+        local digit = code - 0x30
+        local target = page_start + digit - 1
+        try_replace_composition(ctx, env, target)
+        return 1
+      end
+      return 2
+    end
+
+    -- Tab（默认 replace_key）：把当前高亮候选拉入编码区，替换原内容。
+    if matches_key(key_event, env.replace_key) then
+      if ctx:has_menu() and not ctx.composition:empty() then
+        local target = ctx.composition:back().selected_index
+        if try_replace_composition(ctx, env, target) then return 1 end
+      end
+    end
+
     local is_letter = not ctrl and not alt and #repr == 1
                       and repr:match("^[A-Za-z]$") ~= nil
     local is_component_input = not ctrl and not alt and repr ~= ""
@@ -396,6 +473,8 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
                                      repr, env.config.operator)
     local is_variant = not ctrl and not alt
                        and (code == 0x2F or repr == "/" or repr == "slash")
+    local is_equal = not ctrl and not alt
+                     and matches_variant_op_key(key_event, env.config.operator)
     local operator_key = (not ctrl and not alt)
                          and matches_operator_key(key_event, env.config.operator)
                          or nil
@@ -448,7 +527,13 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
       return 1
     end
 
-    if is_letter or is_component_input or is_operator then
+    if is_letter or is_component_input or is_operator or is_equal then
+      local st_check = read_hybrid_state(ctx, env.config.hybrid.prefix)
+      if st_check.pending == ""
+         and (is_single_char_decomp_state(st_check.components)
+              or is_single_char_variant_state(st_check.components)) then
+        return 1
+      end
       local variant_result = ctx:get_property(VARIANTS_RESULT_PROPERTY)
       if variant_result ~= "" then
         local st = read_hybrid_state(ctx, env.config.hybrid.prefix)
@@ -464,12 +549,16 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
         end
       end
 
-      if is_operator then
-        local display = operator_display(operator_key, env.config.operator)
+      if is_equal or is_operator then
         local st = read_hybrid_state(ctx, env.config.hybrid.prefix)
+        local display = is_operator
+                        and operator_display(operator_key, env.config.operator)
+                        or "="
         if st.pending == "" then
-          if #st.components > 0
-             and rpn_can_apply(st.components, operator_key) then
+          if is_equal and is_single_char_decomp_trigger(st.components) then
+            rpn_append(ctx, env, st, "=")
+          elseif is_operator and #st.components > 0
+                 and rpn_can_apply(st.components, operator_key) then
             rpn_append(ctx, env, st, operator_key)
           end
         elseif has_han_char(st.pending) then
@@ -556,8 +645,18 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
       end
     else
       local next_quote = input:find("'", start + 2, true)
+      local first_char = start < #input and input:sub(start + 1, start + 1) or ""
       local op_token, op_len =
           match_operator_at(input, start, env.config.operator)
+      if not op_token and first_char == "=" then
+        op_token = "="
+        op_len = 1
+      end
+      if not op_token and env.config.operator.variant ~= ""
+         and input:sub(start + 1, start + #env.config.operator.variant) == env.config.operator.variant then
+        op_token = "="
+        op_len = #env.config.operator.variant
+      end
       if op_token then
         local op_end = start + op_len
         local has_code_after = (op_end < #input)
@@ -657,6 +756,7 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
       yield(cand)
       return
     end
+    -- 按 ids_data.bin 中预排好的“权威源共识度 + 关系纯度”顺序输出。
     emit_candidates_from_ids(store, variants, segment.start, segment._end,
                              preedit, config, ctx)
   end
@@ -724,6 +824,14 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
     end
 
     if pending == "" and #st.components > 0 then
+      if is_single_char_variant_state(st.components) then
+        local base = st.components[1]
+        local cp = decode_next(base, 0)
+        local base_id = cp ~= 0 and store:id_of_cp(cp) or INVALID_ID
+        M.build_variant_candidates(store, base_id, base, "\226\128\139",
+                                   segment, env.config, ctx)
+        return
+      end
       local results = search_hybrid(store, st.components,
                                     env.config.max_results,
                                     env.config.disabled_blocks_enabled

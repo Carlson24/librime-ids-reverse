@@ -259,10 +259,13 @@ ids_reverse:
   ids_format: unicode            # unicode | bracket | plain
   operator:                      # O 模式后缀运算符，可自定义为单个可见字符
     plus: "+"                    # 加法（合并两个操作数）
-    minus: "-"                   # 减法
+    minus: "-"                   # 减法 / 单字递归拆解
     exclude: "!"                 # 排除
-  variant_trigger: "/"           # O 模式异体字查询触发符，可自定义
-  variant_replace_key: "Shift+V" # 用选中异体字替换 preedit 原字
+    variant: "="                 # 单字异体字查询（仅 depth == 1 时触发，留空禁用）
+  variant_trigger: "/"           # O 模式异体字查询触发符（兼容旧版），可自定义
+  variant_replace_key: "Shift+V" # 用选中异体字替换 preedit 原字（兼容旧版）
+  replace_key: "Tab"             # 高亮候选拉入编码区替换原内容；留空禁用
+  replace_digit_modifier: "Control" # 数字直拉修饰键：Control/Ctrl/Alt/Shift；留空禁用
   ids_commit_key: "Control+Shift+I" # 上屏高亮候选的 IDS 结构；留空关闭
   # disabled_blocks: [扩A, 扩展B]
 
@@ -413,6 +416,16 @@ ids_reverse:
 - `ids_commit_key`（默认 `Control+Shift+I`，可在 `ids_reverse/ids_commit_key`
   配置）：上屏当前高亮候选的 IDS 结构；留空关闭。
 - `7/8/9/0`、方向键、PageUp/PageDown、逗号、句号放行给原有按键绑定。
+- **单字异体字查询（`operator/variant`，默认 `=`）**：
+  当编码区只有单个汉字（如 `O葵`、`O龙`）时，输入 `=` 直接查询该字的异体字（与 `O葵-` 单字拆解同构）；
+  当编码区已有两个及以上操作数时，`=` 仍作为加法 `+`（开启免 Shift 时），两者完全不冲突。
+  按 `BackSpace` 弹出 `=` 退回原单字；异体字按权威源共识度 + 关系纯度预排（`龍`、`竜` 等常见异体字优先）。
+- **通用候选入编码区替换（`replace_key` / `replace_digit_modifier`）**：
+  在 `O` 模式任意候选列表（结果、异体字、拆解、部件）中，按 `Tab`（`replace_key`，可自定义或留空禁用）
+  将当前高亮候选拉入编码区替换原内容；按 `Ctrl+1~9`（`replace_digit_modifier`，支持 `Control`/`Ctrl`/`Alt`/`Shift` 或留空禁用）
+  按当前页索引一步将对应候选拉入编码区，状态统一收敛为 `O<候选>'`，之后可继续按 `=` 查异体、`-` 拆解或做加减排除运算。
+  严格限定在 `O` 模式且有候选菜单时拦截，不影响宿主方案的局部提交、`super_sequence` 或浏览器切标签。
+- **单字递归拆解（`O<单字>-`）**：编码区为单个汉字时按 `-` 通过 BFS 递归收集组成部件（要求含 IDC 过滤笔画说明）。
 - `/`（触发符，可通过 `variant_trigger` 自定义）：**异体字查询**。以菜单当前选中
   候选为基准，从 `ids_variants.txt` 编译进 `ids_data.bin` 的变体表中查询其异体字。
   例如 `Ocao3` 选 `艹`、`kui1` 选 `亏` 得到 `芌`，按 `/` 显示其异体字 `芋`；
@@ -486,8 +499,15 @@ patch:
     show_unicode: true
     show_block: true
     ids_format: unicode
+    operator:
+      plus: "+"
+      minus: "-"
+      exclude: "!"
+      variant: "="
     variant_trigger: "/"
     variant_replace_key: "Shift+V"
+    replace_key: "Tab"
+    replace_digit_modifier: "Control"
     ids_commit_key: "Control+Shift+I"
     tag: ids_reverse
     search_prefix: "I"
@@ -578,6 +598,7 @@ python3 tools/generate_data_v6.py    # 依赖 pypinyin
 - `EquivalentUnifiedIdeograph.txt`
 - `excel_sheet2_pinyin.json`（部件读音补充表，已合并进 C++ 生成的表）
 - `ids_variants.txt`（异体字表，`原始汉字\t异体字（空格分隔）`）
+- `pinyin_readings.txt`（汉字读音表，四列格式：`汉字\t带调显示\t数字声调\t无调`）
 - `wanxiang_charset.dict.yaml`（可选的本地字符集来源，不存在则跳过）
 
 产出 `data/ids_data.bin`（IDS5 v6，约 21.7MB）。该文件被 `.gitignore` 忽略，需要本地生成或从发布包获取。
@@ -764,3 +785,10 @@ IDS5 v6 开发机基准（1,278 条单部件/双部件/加减查询混合，含�
 - `ids_search.lua` 与 `ids_page_processor.lua` 为历史文件，不再与当前 IDS5 v6 磁盘格式对应
   （`ids_page_processor.lua` 仍可用于翻页键处理）。
 - `examples/ids_custom.txt` 是可选的自定义读音/禁用分区示例，默认不启用任何规则。
+
+---
+
+## 数据来源
+
+- IDS 拆分与读音数据来自：[yi-bai/ids](https://github.com/yi-bai/ids)
+- 异体字数据来自：[mkpoli/han-variants](https://github.com/mkpoli/han-variants)（MIT）

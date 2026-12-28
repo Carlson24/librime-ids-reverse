@@ -63,13 +63,14 @@ enum SectionType {
 constexpr uint16_t kFlagIdSortedByFreq = 1;
 
 // 顶层部件多重集精确匹配的排序加分与分块保底分数。
-// 精确匹配基础分 1 亿，基本区 +3000 万 / 扩A +1500 万，保证同为精确匹配时
-// 基本区永远优于扩展区。
+// 严格词典序：主拆法精确顺序 > 主拆法精确结构 > 主拆法其他精确
+//           > 兼容拆法精确顺序 > 兼容拆法精确结构 > 兼容拆法其他
+//           > 超集命中（少多余 > 顺序贴合 > 分区常见度）> 缺失命中。
 constexpr int64_t kExactBase = 100000000;
-constexpr int64_t kExactBlock0Bonus = 30000000;
-constexpr int64_t kExactBlock1Bonus = 15000000;
-constexpr int64_t kExactStructureBonus = 2000000;
-constexpr int64_t kExactStructureFloor = 102000000;
+constexpr int64_t kExactBlock0Bonus = 300000;
+constexpr int64_t kExactBlock1Bonus = 150000;
+constexpr int64_t kExactStructureBonus = 10000000;
+constexpr int64_t kExactStructureFloor = 110000000;
 
 inline int64_t ExactBlockBonus(int block) {
   if (block == 0)
@@ -87,8 +88,8 @@ inline int64_t BoostExactStructureScore(int64_t score, int block = 2) {
 
 // 顶层 IDS 顺序也完全一致的候选再提一档，
 // 例如 Idingkou -> 丁+口 -> 可 排在 口+丁 -> 叮 前面。
-constexpr int64_t kExactOrderBonus = 4000000;
-constexpr int64_t kExactOrderFloor = 104000000;
+constexpr int64_t kExactOrderBonus = 20000000;
+constexpr int64_t kExactOrderFloor = 120000000;
 
 inline int64_t BoostExactOrderScore(int64_t score, int block = 2) {
   int64_t floor = kExactBase + ExactBlockBonus(block) + kExactOrderBonus;
@@ -96,10 +97,10 @@ inline int64_t BoostExactOrderScore(int64_t score, int block = 2) {
   return score < floor ? floor : score;
 }
 
-// 兼容拆法（ALT_TREES）精确匹配分数档位：严格低于同分区主拆法，但高于次一分区与超集。
-constexpr int64_t kExactAltPenalty = 6000000;
-constexpr int64_t kExactAltStructureBonus = 1000000;
-constexpr int64_t kExactAltOrderBonus = 2000000;
+// 兼容拆法（ALT_TREES）精确匹配分数档位：严格低于所有主拆法精确层。
+constexpr int64_t kExactAltPenalty = 40000000;
+constexpr int64_t kExactAltStructureBonus = 5000000;
+constexpr int64_t kExactAltOrderBonus = 10000000;
 
 inline int64_t BoostAltExactStructureScore(int64_t score, int block = 2) {
   int64_t floor = kExactBase + ExactBlockBonus(block) - kExactAltPenalty +

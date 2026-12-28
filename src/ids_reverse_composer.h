@@ -36,6 +36,8 @@ class IdsReverseProcessor : public rime::Processor {
   bool MatchesKeyEvent(const rime::KeyEvent& key_event,
                        const rime::KeyEvent& target) const;
   bool MatchesVariantReplaceKey(const rime::KeyEvent& key_event) const;
+  bool MatchesReplaceKey(const rime::KeyEvent& key_event) const;
+  bool TryReplaceComposition(rime::Context* ctx, size_t index);
   bool TryReplaceVariant(rime::Context* ctx);
 
   ReverseConfig config_;
@@ -52,6 +54,8 @@ class IdsReverseProcessor : public rime::Processor {
   bool resetting_ = false;
   rime::KeyEvent variant_replace_key_;
   bool has_variant_replace_key_ = false;
+  rime::KeyEvent replace_key_;
+  bool has_replace_key_ = false;
   rime::KeyEvent ids_commit_key_;
   bool has_ids_commit_key_ = false;
 };

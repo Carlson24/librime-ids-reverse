@@ -22,11 +22,12 @@ struct ReverseModeConfig {
   std::string tips;
 };
 
-// O 模式三个后缀运算符的显示/触发字符（均为单个 UTF-8 可见字符）。
+// O 模式后缀运算符的显示/触发字符（均为单个 UTF-8 可见字符）。
 struct ComponentOperators {
   std::string plus = "+";
   std::string minus = "-";
   std::string exclude = "!";
+  std::string variant = "=";
 
   // 规范记号 '+' / '-' / '!' -> 配置的显示字符；未知记号返回空串。
   const std::string& Symbol(char canonical) const;
@@ -52,6 +53,10 @@ struct ReverseConfig {
   ComponentOperators operators;
   std::string variant_trigger = "/";
   std::string variant_replace_key = "Shift+V";
+  // 把高亮候选拉入编码区替换原内容；默认 Tab。
+  std::string replace_key = "Tab";
+  // 数字直拉候选到编码区的修饰键（Control/Ctrl/Alt/Shift，留空禁用）。
+  std::string replace_digit_modifier = "Control";
   // 上屏当前高亮候选的 IDS 结构；留空关闭。
   std::string ids_commit_key = "Control+Shift+I";
   int max_results = 150;
@@ -59,6 +64,7 @@ struct ReverseConfig {
   bool show_ids = true;
   bool show_unicode = true;
   bool show_block = true;
+  bool unshifted_operators = true;
   bool has_sw_pinyin = false;
   bool has_sw_ids = false;
   bool has_sw_unicode = false;
