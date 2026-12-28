@@ -1469,11 +1469,15 @@ local function create_store_module(text)
               end
             end
           elseif has_override then
-            self.py_post_ranges = {}
             local keys = {}
             for py in pairs(self.py_map) do keys[#keys + 1] = py end
             for _, py in ipairs(keys) do
-              remove_token_pair(self.py_map[py], comp)
+              local list = self.py_map[py]
+              local before = #list
+              remove_token_pair(list, comp)
+              if #list ~= before and self.py_post_ranges then
+                self.py_post_ranges[py] = nil
+              end
             end
             for k = 2, #tokens do
               local tok = tokens[k]
@@ -1485,6 +1489,7 @@ local function create_store_module(text)
                             .. "1-5: " .. py)
                 end
               else
+                if self.py_post_ranges then self.py_post_ranges[py] = nil end
                 self.py_map[py] = self.py_map[py] or {}
                 add_token_pair(self.py_map[py], comp)
                 self.valid_pinyins[py] = true

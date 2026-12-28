@@ -358,8 +358,50 @@ local rpn_excluded = chars(hybrid({ "木", "木", "口", "!" }))
 ok(not contains(rpn_excluded, "啉"), "RPN 木木口! 排除 啉")
 local rpn_miao = hybrid({ "渺", "水", "少", "+", "-" })
 ok(utf8.char(store:cp_of_id(rpn_miao[1])) == "目", "RPN 渺水少+- 首选 目")
-ok(#hybrid({ "木", "-" }) == 0, "RPN 运算符不足返回空")
+ok(#hybrid({ "-" }) == 0, "RPN 运算符不足返回空")
+ok(#hybrid({ "木", "+" }) == 0, "RPN 加法运算符不足返回空")
 ok(#hybrid({ "木-" }) == 0, "RPN 单层表达式运算符不足返回空")
+
+-- 单字后按 - 拆解为组成部件
+local lin_decomp = chars(hybrid({ "林", "-" }))
+ok(lin_decomp == "木", "O 林- 返回组成部件 木")
+local sen_decomp = chars(hybrid({ "森", "-" }))
+ok(sen_decomp == "木林", "O 森- 返回组成部件 木 林")
+local xiang_decomp = chars(hybrid({ "相", "-" }))
+ok(xiang_decomp == "木目", "O 相- 返回组成部件 木 目")
+local da_decomp = chars(hybrid({ "达", "-" }))
+ok(da_decomp == "辶大", "O 达- 保留原始字形 辶 大")
+local mu_decomp = chars(hybrid({ "木", "-" }))
+ok(mu_decomp == "十人", "O 木- 返回组成部件 十 人")
+local zhao_decomp = chars(hybrid({ "照", "-" }))
+ok(zhao_decomp == "昭灬日召刀口",
+   "O 照- 按广度优先返回 昭 灬 日 召 刀 口")
+local zhang_decomp = chars(hybrid({ "章", "-" }))
+ok(zhang_decomp == "立早日十", "O 章- 递归返回 立 早 日 十")
+local long_decomp = chars(hybrid({ "龍", "-" }))
+ok(long_decomp == "𦚏𳑳立⺝𠃑一乚三冂二"
+   and not contains(long_decomp, "弯")
+   and not contains(long_decomp, "钩"),
+   "O 龍- 按大拆优先递归返回且不含弯/钩等笔画名")
+ok(#hybrid({ "森林", "-" }) == 0, "O 森林- 多字词不触发单字拆解")
+ok(#hybrid({ "m", "-" }) == 0, "O m- 非汉字不触发单字拆解")
+ok(I.rpn_can_apply({ "木" }, "-"), "单字后允许按 - 触发拆解")
+ok(not I.rpn_can_apply({ "木" }, "+"), "单字后不允许按 +")
+ok(not I.rpn_can_apply({ "森林" }, "-"), "多字词后不允许按 -")
+ok(not I.rpn_can_apply({ "m" }, "-"), "非汉字后不允许按 -")
+ok(I.is_single_char_decomp_state({ "森", "-" }), "识别单字拆解状态 O森-")
+ok(not I.is_single_char_decomp_state({ "森林", "-" }), "多字词非单字拆解状态")
+ok(not I.is_single_char_decomp_state({ "森", "木", "-" }), "二元 RPN 非单字拆解状态")
+ok(I.is_single_char_variant_state({ "葵", "=" }), "识别单字异体字状态 O葵=")
+ok(not I.is_single_char_variant_state({ "森林", "=" }), "多字词非单字异体字状态")
+ok(not I.is_single_char_variant_state({ "森", "木", "=" }), "二元 RPN 非单字异体字状态")
+ok(not I.is_single_char_variant_state({ "葵", "-" }), "O葵- 非异体字状态")
+ok(not I.rpn_can_apply({ "森", "-" }, "-")
+   and not I.rpn_can_apply({ "森", "-" }, "+")
+   and not I.rpn_can_apply({ "森", "-" }, "!"),
+   "O<单字>- 状态下禁止继续追加运算符")
+ok(I.rpn_can_apply({ "渺", "沙", "少", "-" }, "-"),
+   "二元 RPN 连续减法不受单字拆解规则影响")
 
 -- 单层原始表达式按 RPN 求值
 local raw_expr = hybrid({ "森木-" })
@@ -602,6 +644,7 @@ ok(not excl_set["啉"], "提前截断路径与排除操作符(!)一致")
 
 -- 方案 A 兼容拆法（ALT_TREES）与 150 候选上限回归测试
 ok(I.load_config({}).max_results == 150, "Lua 默认 max_results 为 150")
+ok(I.load_config({}).unshifted_operators == true, "Lua 默认开启免 Shift 加减号 (unshifted_operators)")
 ok(#(store:alt_trees(store:id_of_cp(utf8.codepoint("束")))) >= 1,
    "束 存在 ALT_TREES 兼容拆法")
 

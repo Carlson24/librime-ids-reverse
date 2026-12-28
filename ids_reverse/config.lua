@@ -17,6 +17,8 @@ local function create_config_module(text, store_mod, codec_mod)
   local decode_next = text.decode_next
   local cp_to_utf8 = text.cp_to_utf8
   local last_utf8_char_bytes = text.last_utf8_char_bytes
+  local utf8_length = text.utf8_length
+  local has_han_char = text.has_han_char
   local is_component_char = text.is_component_char
   local is_component_code_point = text.is_component_code_point
   local is_idc = text.is_idc
@@ -66,15 +68,18 @@ local function create_config_module(text, store_mod, codec_mod)
       custom_path = "",
       algebra = {},
       ids_format = "unicode",
-      operator = { plus = "+", minus = "-", exclude = "!" },
+      operator = { plus = "+", minus = "-", exclude = "!", variant = "=" },
       variant_trigger = "/",
       variant_replace_key = "Shift+V",
+      replace_key = "Tab",
+      replace_digit_modifier = "Control",
       ids_commit_key = "Control+Shift+I",
       max_results = 150,
       show_pinyin = true,
       show_ids = true,
       show_unicode = true,
       show_block = true,
+      unshifted_operators = true,
       has_sw_pinyin = false,
       has_sw_ids = false,
       has_sw_unicode = false,
@@ -138,6 +143,10 @@ local function create_config_module(text, store_mod, codec_mod)
     cfg.ids_format = get_s("ids_format", cfg.ids_format)
     cfg.variant_trigger = get_s("variant_trigger", cfg.variant_trigger)
     cfg.variant_replace_key = get_s("variant_replace_key", cfg.variant_replace_key)
+    local replace_key = conf:get_string(ns .. "/replace_key")
+    if replace_key ~= nil then cfg.replace_key = replace_key end
+    local replace_digit_mod = conf:get_string(ns .. "/replace_digit_modifier")
+    if replace_digit_mod ~= nil then cfg.replace_digit_modifier = replace_digit_mod end
     local ids_commit_key = conf:get_string(ns .. "/ids_commit_key")
     if ids_commit_key ~= nil then cfg.ids_commit_key = ids_commit_key end
 
@@ -152,6 +161,8 @@ local function create_config_module(text, store_mod, codec_mod)
     if v ~= nil then cfg.show_unicode = v end
     v = conf:get_bool(ns .. "/show_block")
     if v ~= nil then cfg.show_block = v end
+    v = conf:get_bool(ns .. "/unshifted_operators")
+    if v ~= nil then cfg.unshifted_operators = v end
 
     if cfg.variant_trigger == "" then cfg.variant_trigger = "/" end
     if cfg.variant_replace_key == "" then cfg.variant_replace_key = "Shift+V" end
@@ -165,6 +176,7 @@ local function create_config_module(text, store_mod, codec_mod)
     cfg.operator.plus = read_operator("plus", cfg.operator.plus)
     cfg.operator.minus = read_operator("minus", cfg.operator.minus)
     cfg.operator.exclude = read_operator("exclude", cfg.operator.exclude)
+    cfg.operator.variant = read_operator("variant", cfg.operator.variant)
     local function fix_operator(key, value, fallback)
       if not is_valid_operator_symbol(value) then
         log_error("ids_reverse: operator/" .. key .. " 非法（需为单个可见非字母数字字符：'"
@@ -176,6 +188,11 @@ local function create_config_module(text, store_mod, codec_mod)
     cfg.operator.plus = fix_operator("plus", cfg.operator.plus, "+")
     cfg.operator.minus = fix_operator("minus", cfg.operator.minus, "-")
     cfg.operator.exclude = fix_operator("exclude", cfg.operator.exclude, "!")
+    if cfg.operator.variant ~= "" and not is_valid_operator_symbol(cfg.operator.variant) then
+      log_error("ids_reverse: operator/variant 非法（需为单个可见非字母数字字符或空串：'"
+                .. tostring(cfg.operator.variant) .. "'），回退默认 '='")
+      cfg.operator.variant = "="
+    end
     local function op_reserved(symbol)
       return symbol == "/" or symbol == cfg.search.prefix
           or symbol == cfg.hybrid.prefix
@@ -188,7 +205,17 @@ local function create_config_module(text, store_mod, codec_mod)
        or op_reserved(cfg.operator.minus)
        or op_reserved(cfg.operator.exclude) then
       log_error("ids_reverse: operator 符号彼此重复或与保留配置冲突，回退默认 (+ - !)")
-      cfg.operator = { plus = "+", minus = "-", exclude = "!" }
+      cfg.operator.plus = "+"
+      cfg.operator.minus = "-"
+      cfg.operator.exclude = "!"
+    end
+    if cfg.operator.variant ~= ""
+       and (cfg.operator.variant == cfg.operator.plus
+            or cfg.operator.variant == cfg.operator.minus
+            or cfg.operator.variant == cfg.operator.exclude
+            or op_reserved(cfg.operator.variant)) then
+      log_error("ids_reverse: operator/variant 与其他操作符或保留配置冲突，回退默认 '='")
+      cfg.operator.variant = "="
     end
 
     local switches = conf:get_list("switches")
@@ -398,7 +425,30 @@ local function create_config_module(text, store_mod, codec_mod)
   end
 
   --- 按当前已确认部件层模拟计算 RPN 栈深，判断运算符 (`+` / `-` / `!`) 是否合法。
+  function M.is_single_char_decomp_trigger(components)
+    return #components == 1
+      and utf8_length(components[1]) == 1
+      and has_han_char(components[1])
+  end
+
+  function M.is_single_char_decomp_state(components)
+    return #components == 2
+      and utf8_length(components[1]) == 1
+      and has_han_char(components[1])
+      and components[2] == "-"
+  end
+
+  function M.is_single_char_variant_state(components)
+    return #components == 2
+      and utf8_length(components[1]) == 1
+      and has_han_char(components[1])
+      and components[2] == "="
+  end
+
   function M.rpn_can_apply(components, op)
+    if op == "-" and M.is_single_char_decomp_trigger(components) then
+      return true
+    end
     local depth = 0
     for _, component in ipairs(components) do
       if component == "+" or component == "-" then

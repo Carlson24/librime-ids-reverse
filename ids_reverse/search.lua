@@ -16,6 +16,8 @@ local function create_search_module(text, store_mod)
   local decode_next = text.decode_next
   local cp_to_utf8 = text.cp_to_utf8
   local utf8_chars = text.utf8_chars
+  local utf8_length = text.utf8_length
+  local has_han_char = text.has_han_char
   local canon = text.canon
   local is_component_char = text.is_component_char
   local operator_canonical = text.operator_canonical
@@ -997,17 +999,17 @@ local function create_search_module(text, store_mod)
     if missing == 0 then
       if extra == 0 then
         score = 100000000 + ordered_bonus
-        if block == 0 then score = score + 30000000
-        elseif block == 1 then score = score + 15000000 end
+        if block == 0 then score = score + 300000
+        elseif block == 1 then score = score + 150000 end
       else
-        score = 30000000 - extra * 500000 + ordered_bonus // 2
-        if block == 0 then score = score + 4000000
-        elseif block == 1 then score = score + 2000000 end
+        score = 30000000 - extra * 1000000 + ordered_bonus // 2
+        if block == 0 then score = score + 100000
+        elseif block == 1 then score = score + 50000 end
       end
     else
-      score = -missing * 5000000 - extra * 500000
-      if block == 0 then score = score + 4000000
-      elseif block == 1 then score = score + 2000000 end
+      score = -missing * 10000000 - extra * 1000000
+      if block == 0 then score = score + 100000
+      elseif block == 1 then score = score + 50000 end
     end
     return score
   end
@@ -1090,14 +1092,15 @@ local function create_search_module(text, store_mod)
       local blk = id < nchars and (sbyte(hb, id * 16 + 8) or 0) or 0
       local sc = score_fn(id)
       local blk_bonus = blk == 0 and block0_bonus or (blk == 1 and block1_bonus or 0)
+      local allow_alt_exact = (not single_term) or (#store:leaves(id) <= 1)
       if ordered_exact_ids and ordered_exact_ids[id] then
         sc = boost_exact_order(sc, blk)
       elseif exact_ids and exact_ids[id] then
         sc = boost_exact_structure(sc, blk)
-      elseif sc < exact_base + blk_bonus
+      elseif allow_alt_exact and sc < exact_base + blk_bonus
              and alt_ordered_exact_ids and alt_ordered_exact_ids[id] then
         sc = boost_alt_exact_order(sc, blk)
-      elseif sc < exact_base + blk_bonus
+      elseif allow_alt_exact and sc < exact_base + blk_bonus
              and alt_exact_ids and alt_exact_ids[id] then
         sc = boost_alt_exact_structure(sc, blk)
       end
@@ -1189,14 +1192,18 @@ local function create_search_module(text, store_mod)
   end
 
   local function score_hybrid_tokens(store, id, q, is_alt_exact)
-    local best = eval_hybrid_token_pair(store, id, store:leaves(id), store:atomics(id), q)
+    local main_leaves = store:leaves(id)
+    local best = eval_hybrid_token_pair(store, id, main_leaves, store:atomics(id), q)
     if best < 100000000 and (is_alt_exact or best < 20000000) then
       local alts = store:alt_trees(id)
       for i = 1, #alts do
         local alt = alts[i]
-        local sc = eval_hybrid_token_pair(store, id, alt.leaves, alt.atoms, q)
-        if sc >= 100000000 then sc = sc - EXACT_ALT_PENALTY end
-        if sc > best then best = sc end
+        -- 跳过因 IDS 含占位符（如 `⿰口？`）被截断为单叶的异常兼容拆法。
+        if not (#q.norm == 1 and #alt.leaves == 1 and #main_leaves >= 2) then
+          local sc = eval_hybrid_token_pair(store, id, alt.leaves, alt.atoms, q)
+          if sc >= 100000000 then sc = sc - EXACT_ALT_PENALTY end
+          if sc > best then best = sc end
+        end
       end
     end
     return best
@@ -2468,6 +2475,54 @@ local function create_search_module(text, store_mod)
     return results
   end
 
+  local function has_idc_str(ids)
+    if not ids or ids == "" then return false end
+    local i = 0
+    while i < #ids do
+      local cp
+      cp, i = decode_next(ids, i)
+      if cp >= 0x2FF0 and cp <= 0x2FFF then return true end
+      if cp == 0 then break end
+    end
+    return false
+  end
+
+  local function collect_recursive_components(store, ch)
+    local out, seen, visited = {}, {}, {}
+    local queue = { { comp = ch, depth = 0 } }
+    local head = 1
+    while head <= #queue do
+      local cur = queue[head]
+      head = head + 1
+      local comp, depth = cur.comp, cur.depth
+      if depth <= 6 and utf8_length(comp) == 1 then
+        local cp = decode_next(comp, 0)
+        local id = cp ~= 0 and store:id_of_cp(cp) or INVALID_ID
+        if id ~= INVALID_ID and not visited[id] then
+          visited[id] = true
+          local _, ids = store:cold(id)
+          if has_idc_str(ids) then
+            for _, t in ipairs(store:leaves(id)) do
+              local s = store:token_str_of(t)
+              if s ~= "" and s ~= comp then
+                if not seen[s] then
+                  seen[s] = true
+                  out[#out + 1] = s
+                end
+                if not store:is_atomic_token(t)
+                   and not store:is_atomic_token(store:canon_token(t)) then
+                  queue[#queue + 1] = { comp = s, depth = depth + 1 }
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+    if #out == 0 then out[1] = ch end
+    return out
+  end
+
   --- 把汉字部件表达式拆为部件字符与规范后缀运算符 token；非法字符返回空。
   function M.split_component_expression(expression, ops)
     ops = ops or DEFAULT_OPERATORS
@@ -2494,6 +2549,17 @@ local function create_search_module(text, store_mod)
   --- 只处理汉字部件与运算符，不读取拼写代数或输入编码。
   function M.search_hybrid(store, components, max_results, disabled_blocks)
     if #components == 0 then return {} end
+    if #components == 2 and utf8_length(components[1]) == 1
+       and has_han_char(components[1]) and components[2] == "-" then
+      local leaves = collect_recursive_components(store, components[1])
+      local results = pure_subtraction_results(store, leaves)
+      if #results > max_results then
+        local trimmed = {}
+        for i = 1, max_results do trimmed[i] = results[i] end
+        return trimmed
+      end
+      return results
+    end
     local cache_key = table.concat(components, "\1") .. ":"
                       .. max_results .. disabled_cache_key(disabled_blocks)
     local hit = cache_get(hybrid_cache, cache_key)
@@ -2530,8 +2596,24 @@ local function create_search_module(text, store_mod)
       cache_put(hybrid_cache, cache_key, empty, 256)
       return empty
     end
-    local results = search_by_leaves(store, current, nil, max_results,
+    local single_self_cp = 0
+    if #components == 1 and utf8_length(components[1]) == 1
+       and has_han_char(components[1]) then
+      single_self_cp = decode_next(components[1], 0)
+    end
+    local fetch_limit = single_self_cp ~= 0 and (max_results + 1) or max_results
+    local results = search_by_leaves(store, current, nil, fetch_limit,
                                      disabled_blocks, exclude_entries)
+    if single_self_cp ~= 0 then
+      local filtered = {}
+      for _, id in ipairs(results) do
+        if store:cp_of_id(id) ~= single_self_cp then
+          filtered[#filtered + 1] = id
+          if #filtered >= max_results then break end
+        end
+      end
+      results = filtered
+    end
     cache_put(hybrid_cache, cache_key, results, 256)
     return results
   end

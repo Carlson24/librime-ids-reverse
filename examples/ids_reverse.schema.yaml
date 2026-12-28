@@ -75,8 +75,11 @@ ids_reverse:
     plus: "+"
     minus: "-"
     exclude: "!"
+    variant: "="
   variant_trigger: "/"
   variant_replace_key: "Shift+V"
+  replace_key: "Tab"
+  replace_digit_modifier: "Control"
   ids_commit_key: "Control+Shift+I"
 
   tag: ids_reverse

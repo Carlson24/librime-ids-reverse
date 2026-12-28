@@ -77,13 +77,16 @@ M.NO_TOKEN = 0xFFFF
 M.INVALID_ID = 0xFFFFFFFF
 
 -- 精确结构 / 精确顺序的排序加分与分块保底分数（与 C++ 引擎保持一致）。
+-- 严格词典序：主拆法精确顺序 > 主拆法精确结构 > 主拆法其他精确
+--           > 兼容拆法精确顺序 > 兼容拆法精确结构 > 兼容拆法其他
+--           > 超集命中（少多余 > 顺序贴合 > 分区常见度）> 缺失命中。
 M.EXACT_BASE = 100000000
-M.EXACT_BLOCK0_BONUS = 30000000
-M.EXACT_BLOCK1_BONUS = 15000000
-M.EXACT_STRUCTURE_BONUS = 2000000
-M.EXACT_STRUCTURE_FLOOR = 102000000
-M.EXACT_ORDER_BONUS = 4000000
-M.EXACT_ORDER_FLOOR = 104000000
+M.EXACT_BLOCK0_BONUS = 300000
+M.EXACT_BLOCK1_BONUS = 150000
+M.EXACT_STRUCTURE_BONUS = 10000000
+M.EXACT_STRUCTURE_FLOOR = 110000000
+M.EXACT_ORDER_BONUS = 20000000
+M.EXACT_ORDER_FLOOR = 120000000
 
 function M.exact_block_bonus(block)
   if block == 0 then return M.EXACT_BLOCK0_BONUS end
@@ -107,9 +110,9 @@ function M.boost_exact_order(score, block)
   return score
 end
 
-M.EXACT_ALT_PENALTY = 6000000
-M.EXACT_ALT_STRUCTURE_BONUS = 1000000
-M.EXACT_ALT_ORDER_BONUS = 2000000
+M.EXACT_ALT_PENALTY = 40000000
+M.EXACT_ALT_STRUCTURE_BONUS = 5000000
+M.EXACT_ALT_ORDER_BONUS = 10000000
 
 --- 为兼容拆法精确结构命中施加加权（严格低于同分区主拆法精确层）。
 function M.boost_alt_exact_structure(score, block)
@@ -134,7 +137,7 @@ M.BLOCK_NAMES = {
   [0] = "基本", [1] = "扩A", [2] = "扩B", [3] = "扩C", [4] = "扩D",
   [5] = "扩E", [6] = "扩F", [7] = "扩G", [8] = "扩H", [9] = "扩I",
   [10] = "扩J", [11] = "兼容区", [12] = "兼容补充", [13] = "部首补充",
-  [14] = "康熙部首", [15] = "笔画", [16] = "CJK",
+  [14] = "康熙部首", [15] = "笔画", [16] = "符号标点",
 }
 
 -- 供 ids_custom.txt `-block` 指令解析的分区名称/缩写映射表（键需为小写 ASCII）。
@@ -411,8 +414,16 @@ function M.canon(c)
   return M.CANON_MAP[c] or c
 end
 
---- 根据 block 编号返回中文分区标签。
-function M.block_name(block)
+--- 根据 block 编号（以及 block==16 兜底时的码点）返回准确的中文分区标签。
+function M.block_name(block, cp)
+  if block == 16 and cp then
+    if cp >= 0x30A0 and cp <= 0x30FF then return "片假名" end
+    if cp >= 0x3040 and cp <= 0x309F then return "平假名" end
+    if cp >= 0x3000 and cp <= 0x303F then return "符号标点" end
+    if cp >= 0x25A0 and cp <= 0x25FF then return "几何图形" end
+    if cp >= 0x2B730 and cp <= 0x2B73F then return "扩C" end
+    if cp >= 0x2B810 and cp <= 0x2B81F then return "扩D" end
+  end
   return M.BLOCK_NAMES[block] or "基本"
 end
 
@@ -453,7 +464,7 @@ function M.build_comment(store, id, show_pinyin, show_ids, show_unicode,
   end
   local cp = store:cp_of_id(id)
   if show_unicode then parts[#parts + 1] = string.format("%04X", cp) end
-  if show_block then parts[#parts + 1] = M.block_name(block) end
+  if show_block then parts[#parts + 1] = M.block_name(block, cp) end
   return M.join(parts, " ")
 end
 

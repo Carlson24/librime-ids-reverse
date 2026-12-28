@@ -13,6 +13,7 @@
 #include <rime/key_event.h>
 #include <rime/key_table.h>
 #include <rime/menu.h>
+#include <rime/schema.h>
 #include <rime/segmentation.h>
 
 #include "ids_reverse_config.h"
@@ -69,7 +70,55 @@ int RpnStackDepth(const std::vector<std::string>& components) {
   return depth;
 }
 
+bool MatchesReplaceDigitMod(bool ctrl,
+                            bool alt,
+                            bool shift,
+                            const std::string& mod) {
+  if (mod.empty())
+    return false;
+  std::string m = mod;
+  std::transform(m.begin(), m.end(), m.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  if (m == "control" || m == "ctrl")
+    return ctrl && !alt && !shift;
+  if (m == "alt")
+    return alt && !ctrl && !shift;
+  if (m == "shift")
+    return shift && !ctrl && !alt;
+  return false;
+}
+
+bool MatchesVariantOpKey(const rime::KeyEvent& key_event,
+                         const ComponentOperators& ops) {
+  if (ops.variant.empty())
+    return false;
+  const std::string repr = key_event.repr();
+  if (repr == ops.variant)
+    return true;
+  if (ops.variant == "=" &&
+      (key_event.keycode() == XK_equal || repr == "equal"))
+    return true;
+  return false;
+}
+
+bool IsSingleCharDecompTrigger(const std::vector<std::string>& components) {
+  return components.size() == 1 && Utf8Length(components[0]) == 1 &&
+         HasHanChar(components[0]);
+}
+
+bool IsSingleCharDecompState(const std::vector<std::string>& components) {
+  return components.size() == 2 && Utf8Length(components[0]) == 1 &&
+         HasHanChar(components[0]) && components[1] == "-";
+}
+
+bool IsSingleCharVariantState(const std::vector<std::string>& components) {
+  return components.size() == 2 && Utf8Length(components[0]) == 1 &&
+         HasHanChar(components[0]) && components[1] == "=";
+}
+
 bool CanApplyRpnOperator(const std::vector<std::string>& components, char op) {
+  if (op == '-' && IsSingleCharDecompTrigger(components))
+    return true;
   int depth = RpnStackDepth(components);
   if (depth < 0)
     return false;
@@ -197,6 +246,13 @@ IdsReverseProcessor::IdsReverseProcessor(const rime::Ticket& ticket)
     if (!has_variant_replace_key_) {
       LOG(WARNING) << "ids_reverse: invalid variant_replace_key: '"
                    << config_.variant_replace_key << "'";
+    }
+  }
+  if (!config_.replace_key.empty()) {
+    has_replace_key_ = replace_key_.Parse(config_.replace_key);
+    if (!has_replace_key_) {
+      LOG(WARNING) << "ids_reverse: invalid replace_key: '"
+                   << config_.replace_key << "'";
     }
   }
   if (!config_.ids_commit_key.empty()) {
@@ -365,6 +421,37 @@ bool IdsReverseProcessor::MatchesVariantReplaceKey(
     const rime::KeyEvent& key_event) const {
   return has_variant_replace_key_ &&
          MatchesKeyEvent(key_event, variant_replace_key_);
+}
+
+bool IdsReverseProcessor::MatchesReplaceKey(
+    const rime::KeyEvent& key_event) const {
+  return has_replace_key_ && MatchesKeyEvent(key_event, replace_key_);
+}
+
+bool IdsReverseProcessor::TryReplaceComposition(Context* ctx, size_t index) {
+  if (!ctx || !IsReverseActive(ctx, config_.hybrid.prefix))
+    return false;
+  if (!ctx->HasMenu() || ctx->composition().empty())
+    return false;
+  Segment& seg = ctx->composition().back();
+  if (!seg.menu)
+    return false;
+  seg.menu->Prepare(index + 1);
+  an<Candidate> cand = seg.GetCandidateAt(index);
+  if (!cand || cand->text().empty())
+    return false;
+  an<Candidate> genuine = Candidate::GetGenuineCandidate(cand);
+  const std::string text = genuine ? genuine->text() : cand->text();
+  if (text.empty() || !HasHanChar(text))
+    return false;
+
+  ctx->Clear();
+  SaveHybridState(ctx, {text}, {text});
+  std::string input = config_.hybrid.prefix + text + "'";
+  ctx->set_input(input);
+  if (ctx->caret_pos() != ctx->input().size())
+    ctx->set_caret_pos(ctx->input().size());
+  return true;
 }
 
 bool IdsReverseProcessor::TryReplaceVariant(Context* ctx) {
@@ -568,6 +655,34 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
     return rime::kNoop;
   }
 
+  // <replace_digit_modifier>+1~9（默认 Ctrl+1~9）：把当前页第 N 个候选直接拉入编码区，替换原内容。
+  if (MatchesReplaceDigitMod(ctrl, alt, key_event.shift(),
+                             config_.replace_digit_modifier) &&
+      code >= XK_1 && code <= XK_9) {
+    if (ctx->HasMenu() && !ctx->composition().empty()) {
+      Segment& seg = ctx->composition().back();
+      size_t page_size =
+          engine_ && engine_->schema() ? engine_->schema()->page_size() : 5;
+      if (page_size == 0)
+        page_size = 5;
+      size_t page_start = (seg.selected_index / page_size) * page_size;
+      size_t digit = static_cast<size_t>(code - XK_0);
+      size_t target = page_start + digit - 1;
+      TryReplaceComposition(ctx, target);
+      return rime::kAccepted;
+    }
+    return rime::kNoop;
+  }
+
+  // Tab（默认 replace_key）：把当前高亮候选拉入编码区，替换原内容。
+  if (MatchesReplaceKey(key_event)) {
+    if (ctx->HasMenu() && !ctx->composition().empty()) {
+      size_t target = ctx->composition().back().selected_index;
+      if (TryReplaceComposition(ctx, target))
+        return rime::kAccepted;
+    }
+  }
+
   bool is_letter = !ctrl && !alt && repr.size() == 1 &&
                    std::isalpha(static_cast<unsigned char>(repr[0]));
   bool is_component_input =
@@ -575,6 +690,7 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
       IsComponentExpression(repr, config_.operators);
   bool is_variant =
       !ctrl && !alt && (code == XK_slash || repr == "/" || repr == "slash");
+  bool is_equal = !ctrl && !alt && MatchesVariantOpKey(key_event, config_.operators);
   const char operator_key = MatchesOperatorKey(key_event, config_.operators);
   bool is_operator = operator_key != '\0';
   bool is_lparen = !ctrl && !alt &&
@@ -644,7 +760,13 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
   if (MatchesVariantReplaceKey(key_event) && TryReplaceVariant(ctx))
     return rime::kAccepted;
 
-  if (is_letter || is_component_input || is_operator) {
+  if (is_letter || is_component_input || is_operator || is_equal) {
+    HybridState st_check = ReadHybridState(ctx, config_.hybrid.prefix);
+    if (st_check.pending.empty() &&
+        (IsSingleCharDecompState(st_check.components) ||
+         IsSingleCharVariantState(st_check.components))) {
+      return rime::kAccepted;
+    }
     // 异体字替换后继续输入：确保异体字已作为独立部件存在，
     // 让后续运算作用于它，而不是把它留作 pending 原始输入。
     const std::string variant_result =
@@ -666,12 +788,16 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
         ctx->set_input(config_.hybrid.prefix + display + "'");
       }
     }
-    if (is_operator) {
-      const std::string& display = config_.operators.Symbol(operator_key);
+    if (is_equal || is_operator) {
+      const std::string& display =
+          is_operator ? config_.operators.Symbol(operator_key)
+                      : std::string("=");
       HybridState st = ReadHybridState(ctx, config_.hybrid.prefix);
       if (st.pending.empty()) {
-        if (!st.components.empty() &&
-            CanApplyRpnOperator(st.components, operator_key)) {
+        if (is_equal && IsSingleCharDecompTrigger(st.components)) {
+          AppendRpnOperator(ctx, config_, &st, '=');
+        } else if (is_operator && !st.components.empty() &&
+                   CanApplyRpnOperator(st.components, operator_key)) {
           AppendRpnOperator(ctx, config_, &st, operator_key);
         }
       } else if (HasHanChar(st.pending)) {
@@ -773,6 +899,16 @@ bool IdsReverseSegmentor::Proceed(Segmentation* segmentation) {
     char op_token =
         MatchOperatorAt(input, start, config_.operators, &op_len);
     size_t next_quote = input.find('\'', start + 1);
+    if (!op_token && start < input.size() && input[start] == '=') {
+      op_token = '=';
+      op_len = 1;
+    }
+    if (!op_token && !config_.operators.variant.empty() &&
+        input.compare(start, config_.operators.variant.size(),
+                      config_.operators.variant) == 0) {
+      op_token = '=';
+      op_len = config_.operators.variant.size();
+    }
     if (op_token) {
       size_t op_end = start + op_len;
       bool has_code_after =

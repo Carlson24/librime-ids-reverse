@@ -229,6 +229,10 @@ void LoadReverseConfig(const rime::Ticket& ticket,
   conf->GetString(ns + "/ids_format", &config->ids_format);
   conf->GetString(ns + "/variant_trigger", &config->variant_trigger);
   conf->GetString(ns + "/variant_replace_key", &config->variant_replace_key);
+  conf->GetString(ns + "/replace_key", &config->replace_key);
+  conf->GetString(ns + "/replace_digit_modifier",
+                  &config->replace_digit_modifier);
+  conf->GetString(ns + "/operator/variant", &config->operators.variant);
   conf->GetString(ns + "/ids_commit_key", &config->ids_commit_key);
   conf->GetInt(ns + "/max_results", &config->max_results);
 
@@ -268,6 +272,8 @@ void LoadReverseConfig(const rime::Ticket& ticket,
     config->show_unicode = v;
   if (conf->GetBool(ns + "/show_block", &v))
     config->show_block = v;
+  if (conf->GetBool(ns + "/unshifted_operators", &v))
+    config->unshifted_operators = v;
 
   for (size_t i = 0; i < 64; ++i) {
     std::string s_name;

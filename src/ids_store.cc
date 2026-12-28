@@ -821,9 +821,12 @@ void IdsStore::ApplyCustomRules(const fs::path& path) {
           }
         }
       } else if (has_override) {
-        py_post_ranges_.clear();
-        for (auto& kv : py_map_)
+        for (auto& kv : py_map_) {
+          const size_t before = kv.second.size();
           remove_token_pair(&kv.second, comp);
+          if (kv.second.size() != before)
+            py_post_ranges_.erase(kv.first);
+        }
         for (size_t k = 1; k < tokens.size(); ++k) {
           std::string py =
               (tokens[k][0] == '=') ? tokens[k].substr(1) : tokens[k];
@@ -835,6 +838,7 @@ void IdsStore::ApplyCustomRules(const fs::path& path) {
                            << py;
             continue;
           }
+          py_post_ranges_.erase(py);
           add_token_pair(&py_map_[py], comp);
           valid_pinyins_.insert(py);
         }

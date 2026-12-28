@@ -634,23 +634,23 @@ int64_t FinalizeCandidateScore(IdsStore& store,
     if (extra == 0) {
       int64_t score = 100000000 + ordered_bonus;
       if (block == 0)
-        score += 30000000;
+        score += 300000;
       else if (block == 1)
-        score += 15000000;
+        score += 150000;
       return score;
     }
-    int64_t score = 30000000 - extra * 500000 + ordered_bonus / 2;
+    int64_t score = 30000000 - extra * 1000000 + ordered_bonus / 2;
     if (block == 0)
-      score += 4000000;
+      score += 100000;
     else if (block == 1)
-      score += 2000000;
+      score += 50000;
     return score;
   }
-  int64_t score = -missing * 5000000 - extra * 500000;
+  int64_t score = -missing * 10000000 - extra * 1000000;
   if (block == 0)
-    score += 4000000;
+    score += 100000;
   else if (block == 1)
-    score += 2000000;
+    score += 50000;
   return score;
 }
 
@@ -694,14 +694,21 @@ std::vector<uint32_t> RankWithScorer(
     int blk = hot.block;
     int64_t sc = score_fn(id);
     int64_t blk_bonus = ExactBlockBonus(blk);
+    const uint16_t* main_leaves = nullptr;
+    uint16_t main_leaf_n = 0;
+    bool allow_alt_exact = true;
+    if (single_term) {
+      store.Leaves(id, &main_leaves, &main_leaf_n);
+      allow_alt_exact = (main_leaf_n <= 1);
+    }
     if (ordered_exact_ids && ordered_exact_ids->count(id))
       sc = BoostExactOrderScore(sc, blk);
     else if (exact_ids && exact_ids->count(id))
       sc = BoostExactStructureScore(sc, blk);
-    else if (sc < kExactBase + blk_bonus && alt_ordered_exact_ids &&
-             alt_ordered_exact_ids->count(id))
+    else if (allow_alt_exact && sc < kExactBase + blk_bonus &&
+             alt_ordered_exact_ids && alt_ordered_exact_ids->count(id))
       sc = BoostAltExactOrderScore(sc, blk);
-    else if (sc < kExactBase + blk_bonus && alt_exact_ids &&
+    else if (allow_alt_exact && sc < kExactBase + blk_bonus && alt_exact_ids &&
              alt_exact_ids->count(id))
       sc = BoostAltExactStructureScore(sc, blk);
     int literal_hits = literal.needed ? LiteralHits(store, id, literal,
@@ -925,6 +932,9 @@ int64_t ScoreHybridTokens(IdsStore& store,
   if (best < kExactBase + blk_bonus && (is_alt_exact || best < 20000000)) {
     store.ForEachAltTree(id, [&](const uint16_t* alt_leaves, uint16_t alt_ln,
                                  const uint16_t* alt_atoms, uint16_t alt_an) {
+      // 跳过因 IDS 含占位符（如 `⿰口？`）被截断为单叶的异常兼容拆法。
+      if (q.norm.size() == 1 && alt_ln == 1 && leaf_n >= 2)
+        return true;
       int64_t sc = EvalHybridTokenPair(store, id, alt_leaves, alt_ln, alt_atoms,
                                        alt_an, q);
       if (sc >= kExactBase + blk_bonus)
@@ -2694,6 +2704,67 @@ bool EvaluateRpnLayers(IdsStore& store,
 
 }  // namespace
 
+bool HasIdcInStr(const std::string& s) {
+  size_t i = 0;
+  while (i < s.size()) {
+    uint32_t cp = DecodeNext(s, &i);
+    if (IsIdc(cp))
+      return true;
+  }
+  return false;
+}
+
+std::vector<std::string> CollectRecursiveComponents(IdsStore& store,
+                                                    const std::string& ch) {
+  std::vector<std::string> out;
+  hash_set<std::string> seen;
+  hash_set<uint32_t> visited;
+  std::vector<std::pair<std::string, int>> queue;
+  queue.emplace_back(ch, 0);
+  size_t head = 0;
+  while (head < queue.size()) {
+    std::string comp = std::move(queue[head].first);
+    int depth = queue[head].second;
+    ++head;
+    if (depth > 6 || Utf8Length(comp) != 1)
+      continue;
+    size_t pos = 0;
+    uint32_t cp = DecodeNext(comp, &pos);
+    if (!cp)
+      continue;
+    uint32_t id = store.IdOfCp(cp);
+    if (id == kInvalidId || !visited.insert(id).second)
+      continue;
+    const uint8_t* py_ptr = nullptr;
+    uint16_t py_len = 0;
+    const uint8_t* ids_ptr = nullptr;
+    uint16_t ids_len = 0;
+    store.Cold(id, &py_ptr, &py_len, &ids_ptr, &ids_len);
+    std::string ids_str(reinterpret_cast<const char*>(ids_ptr), ids_len);
+    if (ids_str.empty() || !HasIdcInStr(ids_str))
+      continue;
+    const uint16_t* tokens = nullptr;
+    uint16_t n = 0;
+    store.Leaves(id, &tokens, &n);
+    for (uint16_t i = 0; i < n; ++i) {
+      uint16_t t = tokens[i];
+      std::string_view sv = store.TokenStr(t);
+      if (sv.empty() || sv == comp)
+        continue;
+      std::string s(sv);
+      if (seen.insert(s).second)
+        out.push_back(s);
+      if (!store.IsAtomicToken(t) &&
+          !store.IsAtomicToken(store.CanonToken(t))) {
+        queue.emplace_back(std::move(s), depth + 1);
+      }
+    }
+  }
+  if (out.empty())
+    out.push_back(ch);
+  return out;
+}
+
 std::vector<std::string> SplitComponentExpression(
     const std::string& expression,
     const ComponentOperators& ops) {
@@ -2723,6 +2794,15 @@ std::vector<uint32_t> SearchHybrid(IdsStore& store,
                                    const rime::hash_set<int>* disabled_blocks) {
   if (components.empty())
     return {};
+  if (components.size() == 2 && Utf8Length(components[0]) == 1 &&
+      HasHanChar(components[0]) && components[1] == "-") {
+    std::vector<std::string> leaves =
+        CollectRecursiveComponents(store, components[0]);
+    std::vector<uint32_t> results = PureSubtractionResults(store, leaves);
+    if (results.size() > max_results)
+      results.resize(max_results);
+    return results;
+  }
 
   RpnEvaluation eval;
   bool pure_sub = false;
@@ -2765,8 +2845,28 @@ std::vector<uint32_t> SearchHybrid(IdsStore& store,
   if (current.empty())
     return {};
 
-  return SearchByLeaves(store, current, nullptr, max_results, disabled_blocks,
-                        exclude_entries);
+  uint32_t single_self_cp = 0;
+  if (components.size() == 1 && Utf8Length(components[0]) == 1 &&
+      HasHanChar(components[0])) {
+    size_t pos = 0;
+    single_self_cp = DecodeNext(components[0], &pos);
+  }
+  size_t fetch_limit = single_self_cp ? (max_results + 1) : max_results;
+  std::vector<uint32_t> results = SearchByLeaves(
+      store, current, nullptr, fetch_limit, disabled_blocks, exclude_entries);
+  if (single_self_cp) {
+    std::vector<uint32_t> filtered;
+    filtered.reserve(std::min(max_results, results.size()));
+    for (uint32_t id : results) {
+      if (store.CpOfId(id) == single_self_cp)
+        continue;
+      filtered.push_back(id);
+      if (filtered.size() >= max_results)
+        break;
+    }
+    return filtered;
+  }
+  return results;
 }
 
 std::vector<uint32_t> GetPinyinCandidates(IdsStore& store,
