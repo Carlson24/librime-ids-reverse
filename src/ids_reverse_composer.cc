@@ -100,8 +100,7 @@ char MatchesOperatorKey(const rime::KeyEvent& key_event,
     return '-';
   if (exact(ops.exclude))
     return '!';
-  if (ops.plus == "+" &&
-      (code == XK_equal || repr == "equal" || repr == "="))
+  if (ops.plus == "+" && (code == XK_equal || repr == "equal" || repr == "="))
     return '+';
   if (ops.exclude == "!" && code == XK_1 && key_event.shift())
     return '!';
@@ -149,8 +148,7 @@ void RetagLastSegmentForTranslation(Context* ctx, const ReverseConfig& config) {
 }
 
 // 多字候选作为一层组件保存；退格时先从层内删除最后一个 UTF-8 字符。
-bool ShortenLastComponentChar(HybridState* st,
-                              const ComponentOperators& ops) {
+bool ShortenLastComponentChar(HybridState* st, const ComponentOperators& ops) {
   if (!st || st->components.empty() || st->codes.empty())
     return false;
   std::string& component = st->components.back();
@@ -570,9 +568,9 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
 
   bool is_letter = !ctrl && !alt && repr.size() == 1 &&
                    std::isalpha(static_cast<unsigned char>(repr[0]));
-  bool is_component_input =
-      !ctrl && !alt && !repr.empty() && HasHanChar(repr) &&
-      IsComponentExpression(repr, config_.operators);
+  bool is_component_input = !ctrl && !alt && !repr.empty() &&
+                            HasHanChar(repr) &&
+                            IsComponentExpression(repr, config_.operators);
   bool is_variant =
       !ctrl && !alt && (code == XK_slash || repr == "/" || repr == "slash");
   const char operator_key = MatchesOperatorKey(key_event, config_.operators);
@@ -770,8 +768,7 @@ bool IdsReverseSegmentor::Proceed(Segmentation* segmentation) {
     }
   } else {
     size_t op_len = 0;
-    char op_token =
-        MatchOperatorAt(input, start, config_.operators, &op_len);
+    char op_token = MatchOperatorAt(input, start, config_.operators, &op_len);
     size_t next_quote = input.find('\'', start + 1);
     if (op_token) {
       size_t op_end = start + op_len;

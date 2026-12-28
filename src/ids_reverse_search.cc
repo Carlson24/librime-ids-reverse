@@ -2554,9 +2554,7 @@ bool IsOperandSeparator(char c) {
 
 // 把一个状态层展开成一个操作数：汉字串按字符拆分为同一操作数的多个部件；
 // 若层内自带后缀运算符，则递归按 RPN 求值。O 模式不接受 ASCII 编码操作数。
-bool ExpandRpnOperand(IdsStore& store,
-                      const std::string& raw,
-                      RpnValue* out) {
+bool ExpandRpnOperand(IdsStore& store, const std::string& raw, RpnValue* out) {
   if (!out)
     return false;
   std::string s;

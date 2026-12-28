@@ -376,6 +376,9 @@ class IdsStore {
     *out = reinterpret_cast<const uint32_t*>(p + 2);
   }
 
+  // 异体字直接关联（正向 + 反向），不含自身；首次调用时建立反向索引。
+  std::vector<uint32_t> RelatedVariants(uint32_t id) const;
+
   // keys / postings（按 token + 重数直接寻址）
   const KeyEntry* FindKeyByToken(uint16_t token, int mult) const {
     if (token >= num_tokens_)
@@ -530,6 +533,9 @@ class IdsStore {
   uint32_t var_mask_words_ = 0;
   const uint32_t* var_off_ = nullptr;
   const uint8_t* var_ = nullptr;
+  mutable std::mutex variant_reverse_mutex_;
+  mutable bool variant_reverse_ready_ = false;
+  mutable std::unordered_map<uint32_t, std::vector<uint32_t>> variant_reverse_;
   const uint32_t* key_lookup_ = nullptr;
   const uint16_t* tok_canon_ = nullptr;
   const uint8_t* leaf_struct_ = nullptr;

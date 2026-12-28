@@ -56,9 +56,7 @@ bool IsValidOperatorSymbol(const std::string& s) {
   return true;
 }
 
-void LoadOperators(Config* config,
-                   const std::string& ns,
-                   ReverseConfig* cfg) {
+void LoadOperators(Config* config, const std::string& ns, ReverseConfig* cfg) {
   ComponentOperators ops;
   auto read = [&](const char* key, std::string* dst) {
     std::string value;
@@ -71,8 +69,7 @@ void LoadOperators(Config* config,
 
   auto fix = [&](const char* key, std::string* value, const char* fallback) {
     if (!IsValidOperatorSymbol(*value)) {
-      LOG(WARNING) << "ids_reverse: invalid operator/" << key << " '"
-                   << *value
+      LOG(WARNING) << "ids_reverse: invalid operator/" << key << " '" << *value
                    << "'; expecting one visible non-alphanumeric character; "
                       "using '"
                    << fallback << "'";

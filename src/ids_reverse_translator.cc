@@ -571,8 +571,7 @@ rime::an<rime::Translation> IdsReverseTranslator::QueryHybrid(
 rime::an<rime::Translation> IdsReverseTranslator::Query(
     const std::string& input,
     const rime::Segment& segment) {
-  if (segment.HasTag(config_.tag) &&
-      StartsWith(input, config_.search.prefix))
+  if (segment.HasTag(config_.tag) && StartsWith(input, config_.search.prefix))
     return QuerySearch(input, segment);
   return QueryHybrid(segment);
 }

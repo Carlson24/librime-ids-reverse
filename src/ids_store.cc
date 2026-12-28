@@ -669,6 +669,55 @@ const KeyEntry* IdsStore::FindPyPost(const std::string& py, int mult) const {
   return nullptr;
 }
 
+std::vector<uint32_t> IdsStore::RelatedVariants(uint32_t id) const {
+  std::vector<uint32_t> result;
+  if (id >= num_chars_)
+    return result;
+  const uint32_t* variants = nullptr;
+  uint16_t n = 0;
+  Variants(id, &variants, &n);
+  for (uint16_t i = 0; i < n; ++i) {
+    if (variants[i] != id)
+      result.push_back(variants[i]);
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(variant_reverse_mutex_);
+    if (!variant_reverse_ready_ && var_mask_ && var_off_ && var_) {
+      for (uint32_t word = 0; word < var_mask_words_; ++word) {
+        uint32_t bits = var_mask_[word];
+        while (bits) {
+          uint32_t bit = 0;
+          while (((bits >> bit) & 1u) == 0)
+            ++bit;
+          bits &= bits - 1;
+          uint32_t source = word * 32 + bit;
+          if (source >= num_chars_)
+            continue;
+          const uint32_t* outgoing = nullptr;
+          uint16_t count = 0;
+          Variants(source, &outgoing, &count);
+          for (uint16_t i = 0; i < count; ++i) {
+            if (outgoing[i] != source)
+              variant_reverse_[outgoing[i]].push_back(source);
+          }
+        }
+      }
+      variant_reverse_ready_ = true;
+    }
+  }
+
+  auto it = variant_reverse_.find(id);
+  if (it != variant_reverse_.end()) {
+    for (uint32_t source : it->second) {
+      if (source != id &&
+          std::find(result.begin(), result.end(), source) == result.end())
+        result.push_back(source);
+    }
+  }
+  return result;
+}
+
 bool IdsStore::Load(const fs::path& data_path, const fs::path& custom_path) {
   if (loaded_)
     return true;
