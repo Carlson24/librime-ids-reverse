@@ -587,7 +587,7 @@ Lua 版仍然使用 Python 生成器，或直接复用 C++ 部署任务产出的
 
 ```sh
 cd plugins/ids-reverse
-python3 tools/generate_data_v6.py    # 依赖 pypinyin
+python3 tools/generate_data_v6.py
 ```
 
 生成器会读取 `data/` 下的：
@@ -628,7 +628,7 @@ python3 tools/dump_ids_v6.py data/ids_data.bin
 
 在 GitHub 的 **Actions → Build and publish IDS data → Run workflow** 中运行。默认会：
 
-- 使用 Python 3.14 + `pypinyin==0.55.0` 生成 `ids_data.bin`；
+- 使用 Python 3.14 和仓库内的 `pinyin_readings.txt` 生成 `ids_data.bin`；
 - 校验 IDS5 v6 结构并运行 Lua 功能测试；
 - 打包 `ids_reverse_data_sources.zip`（解压后得到 `ids_reverse/`，放入用户数据目录即可）；
 - 上传 `ids_data.bin` / `ids_reverse_data_sources.zip` 及对应 `.sha256` 作为 workflow artifact；

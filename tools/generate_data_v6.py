@@ -11,7 +11,6 @@ import re
 import json
 import collections
 import unicodedata
-import pypinyin
 
 DEFAULT_DATA_DIR = os.path.normpath(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data"))
@@ -31,20 +30,46 @@ _TONE_MARK_DIGITS = {
 }
 
 
+def _split_pinyin_field(value):
+    if not value:
+        return []
+    return [item for item in value.split(',') if item]
+
+
+def load_pinyin_readings(path):
+    """Load the shared four-column pinyin readings table.
+
+    Format: <char>\t<tone display>\t<tone-numbered>\t<toneless>.
+    The C++ deploy builder reads the exact same table, so generation must not
+    depend on pypinyin.
+    """
+    table = {}
+    with open(path, 'r', encoding='utf-8') as f:
+        for raw in f:
+            line = raw.rstrip('\r\n')
+            if not line or line.startswith('#'):
+                continue
+            parts = line.split('\t')
+            if len(parts) < 4 or len(parts[0]) != 1:
+                continue
+            table[parts[0]] = {
+                'tone': _split_pinyin_field(parts[1]),
+                'numbered': _split_pinyin_field(parts[2]),
+                'normal': _split_pinyin_field(parts[3]),
+            }
+    if not table:
+        raise ValueError(f"cannot load pinyin readings table: {path}")
+    return table
+
+
 def toned_readings_of(ch):
     """Return normalized tone-numbered pinyin readings (neutral tone = 5)."""
-    try:
-        res = pypinyin.pinyin(ch, style=pypinyin.Style.TONE3,
-                              heteronym=True, errors='ignore',
-                              neutral_tone_with_five=True)
-    except Exception:
+    entry = PINYIN_READINGS.get(ch)
+    if not entry:
         return []
     out = []
     seen = set()
-    for value in (res[0] if res else []):
-        if not value:
-            continue
-        value = value.replace('ü', 'v').replace('Ü', 'V').lower()
+    for value in entry['numbered']:
         if TONED_PINYIN_RE.match(value) and value not in seen:
             seen.add(value)
             out.append(value)
@@ -86,6 +111,8 @@ ZITOOLS_LV1_PATH = data_path("ids_lv1.txt")
 EQUIVALENT_UNIFIED_PATH = data_path("EquivalentUnifiedIdeograph.txt")
 CHARSET_PATH = data_path("wanxiang_charset.dict.yaml")
 VARIANTS_PATH = data_path("ids_variants.txt")
+PINYIN_READINGS_PATH = data_path("pinyin_readings.txt")
+PINYIN_READINGS = load_pinyin_readings(PINYIN_READINGS_PATH)
 OUTPUT_INDEX = data_path("ids_index.txt")
 OUTPUT_META = data_path("ids_meta.txt")
 
@@ -534,9 +561,8 @@ if os.path.exists(_excel_pinyin_path):
                     RADICAL_PINYIN[_c].append(_py)
     print(f"Loaded {len(_excel_pys)} component mappings from Excel Sheet 2 (excel_sheet2_pinyin.json).")
 
-# Tone fallbacks for radical/stroke alias readings that pypinyin does not
-# provide for the alias character itself. Explicit per-reading overrides win
-# over this table.
+# Tone fallbacks for radical/stroke alias readings missing from the shared
+# pinyin_readings.txt table. Explicit per-reading overrides win over this table.
 _RADICAL_TONE_FALLBACK = {
     'bao': 'bao3', 'bei': 'bei4', 'biao': 'biao1', 'bing': 'bing1',
     'cao': 'cao3', 'ce': 'ce4', 'cha': 'cha1', 'chang': 'chang2',
@@ -725,7 +751,8 @@ def calculate_char_weight(ch, weights):
 
 BLOCK_NAMES = [
     '基本', '扩A', '扩B', '扩C', '扩D', '扩E', '扩F', '扩G',
-    '扩H', '扩I', '扩J', '兼容区', '兼容补充', '部首补充', '康熙部首', '笔画', 'CJK'
+    '扩H', '扩I', '扩J', '兼容区', '兼容补充', '部首补充', '康熙部首', '笔画',
+    '符号标点'
 ]
 BLOCK_TO_ID = {name: i for i, name in enumerate(BLOCK_NAMES)}
 
@@ -763,7 +790,7 @@ def get_unicode_block(cp):
     elif 0x31C0 <= cp <= 0x31EF:
         name = '笔画'
     else:
-        name = 'CJK'
+        name = '符号标点'
     return BLOCK_TO_ID[name], name
 
 def main():
@@ -1181,19 +1208,18 @@ def main():
                 py_display = STROKE_DATA[ch]['py_display']
                 clean_seq = STROKE_DATA[ch]['name']
             else:
-                try:
-                    pys = pypinyin.pinyin(ch, style=pypinyin.Style.TONE, errors='default')
-                    py_display = pys[0][0] if pys and pys[0] else ""
-                    if py_display == ch or not py_display:
-                        # Fallback to canonical char's pinyin for Kangxi / Compatibility / Radicals
-                        canon_ch = resolve_unified_char(ord(ch), ch)
-                        if canon_ch:
-                            c_pys = pypinyin.pinyin(canon_ch, style=pypinyin.Style.TONE, errors='default')
-                            py_display = c_pys[0][0] if c_pys and c_pys[0] and c_pys[0][0] != canon_ch else ""
-                        else:
-                            py_display = ""
-                except Exception:
-                    py_display = ""
+                entry = PINYIN_READINGS.get(ch)
+                py_display = entry['tone'][0] if entry and entry['tone'] else ""
+                if py_display == ch or not py_display:
+                    # Fallback to canonical char's pinyin for Kangxi / Compatibility / Radicals
+                    canon_ch = resolve_unified_char(ord(ch), ch)
+                    if canon_ch:
+                        centry = PINYIN_READINGS.get(canon_ch)
+                        candidate = (centry['tone'][0]
+                                     if centry and centry['tone'] else "")
+                        py_display = candidate if candidate != canon_ch else ""
+                    else:
+                        py_display = ""
                 clean_seq = re.sub(r'\{([^{}]+)\}', r'\1', seq)
             direct_keys = set()
             all_trees = char_all_trees.get(ch, [])

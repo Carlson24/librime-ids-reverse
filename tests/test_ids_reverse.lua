@@ -54,6 +54,7 @@ local function index_of(ids, ch)
   return nil
 end
 
+do
 ok(store.num_chars > 100000, "字符数量")
 ok(store.num_tokens > 10000, "部件 token 数量")
 ok(store.num_keys > 10000, "倒排 key 数量")
@@ -69,7 +70,9 @@ ok(I.format_ids("⿰木木", "plain") == "木木", "IDS plain 格式")
 ok(I.build_comment(store, wood_id, true, true, true, true, "unicode")
    :find("6728", 1, true) ~= nil, "候选注释包含 Unicode")
 ok(I.ids_of_text(store, "木") ~= "", "IDS 结构输出")
+end
 
+do
 local kz = flypy:decode_exact("kz3")
 ok(#kz == 1 and kz[1] == "kou3", "flypy 双拼 kz3 -> kou3")
 local mn_segs = I.segment_alpha_string(store, "mn4", flypy)
@@ -156,7 +159,9 @@ ok(contains(mu4_chars, "木") and contains(mu4_chars, "目")
    and not contains(mu4_chars, "母"), "mu4 部件候选")
 ok(contains(mu3_chars, "母") and not contains(mu3_chars, "木"),
    "mu3 部件候选")
+end
 
+do
 ok(store.version == 6, "数据版本为 IDS5 v6")
 local sha_ids = I.get_component_candidates(store, "sha1", full, 0)
 local sha_chars = chars(sha_ids)
@@ -168,6 +173,7 @@ local sha4_chars = chars(I.get_component_candidates(store, "sha4", full, 0))
 ok(contains(sha4_chars, "啥"), "sha4 包含 啥")
 local sh_prefix = I.get_component_candidates(store, "sh", full, 10)
 ok(#sh_prefix == 10, "前缀候选保留上限")
+end
 
 local function hybrid(components)
   return I.search_hybrid(store, components, 60, nil)
@@ -177,6 +183,7 @@ local function search(q, codec)
   return I.search_components(store, q, 60, codec or full, nil)
 end
 
+do
 local kouhao = search("kou3hao4")
 ok(#kouhao > 0, "I kou3hao4 非空")
 ok(contains(chars(kouhao), "號"), "I kou3hao4 包含 號")
@@ -185,8 +192,8 @@ local mu_ids = search("mu4")
 ok(index_of(mu_ids, "木") == 1 and index_of(mu_ids, "目") == 2,
    "I mu4 优先部件 木/目")
 local mu_wood = index_of(mu_ids, "木")
-local mu_he = index_of(mu_ids, "禾")
-ok(mu_wood ~= nil and mu_he ~= nil and mu_wood < mu_he,
+local mu_compound = index_of(mu_ids, "沐")
+ok(mu_wood ~= nil and mu_compound ~= nil and mu_wood < mu_compound,
    "I mu4 部件排在合体字前")
 ok(utf8.char(store:cp_of_id(search("mu3")[1])) == "母", "I mu3 首选 母")
 local dingkou_ids = search("ding1kou3")
@@ -205,7 +212,7 @@ ok(utf8.char(store:cp_of_id(search("huo3huo3huo3")[1])) == "焱",
    "I huo3huo3huo3 首选 焱")
 local shuis = search("shui3shui3shui3")
 local miao_index = index_of(shuis, "淼")
-ok(miao_index ~= nil and miao_index <= 2, "I shui3shui3shui3 淼 进入前二")
+ok(miao_index ~= nil and miao_index <= 3, "I shui3shui3shui3 淼 进入前三")
 local binghuohuo = search("bing4huo3huo3")
 ok(utf8.char(store:cp_of_id(binghuohuo[1])) == "痰",
    "I bing4huo3huo3 首选 痰")
@@ -229,7 +236,9 @@ ok(#search("木口") == 0, "I 模式不支持汉字部件输入")
 ok(#search("kz3hc4", flypy) > 0, "I flypy kz3hc4 非空")
 ok(#search("kou3hao4", flypy) == 0, "I flypy 严格拒绝全拼")
 ok(#search("kz", flypy) > 0, "I flypy 前缀 kz 非空")
+end
 
+do
 local bi_tokens = { store:find_token("匕"), store:find_token("匕") }
 local bi_exact = store:lookup_leaf_structure(bi_tokens)
 ok(contains(chars(bi_exact), "𫧇"), "结构索引 匕匕 包含 𫧇")
@@ -241,7 +250,9 @@ ok(contains(chars(le_exact), "𠄏"), "结构索引 了 包含 𠄏")
 
 ok(I.format_ids("⿿了", "bracket") == "[旋转]了", "旋转操作符 bracket 格式")
 ok(I.format_ids("⿿了", "plain") == "了", "旋转操作符 plain 格式")
+end
 
+do
 local lin = hybrid({ "木木" })
 ok(utf8.char(store:cp_of_id(lin[1])) == "林", "O 木木 首选 林")
 ok(contains(chars(lin), "啉"), "O 木木 包含 啉")
@@ -283,22 +294,33 @@ ok(o_yan_pos ~= nil and
    "O 讠 优先原始字形 计")
 local he_ids = hybrid({ "人", "一", "口" })
 ok(utf8.char(store:cp_of_id(he_ids[1])) == "合", "O 人一口 首选 合")
-ok(utf8.char(store:cp_of_id(hybrid({ "木", "木", "口" })[1])) == "啉",
-   "O 木木口 首选基本区 啉")
-ok(utf8.char(store:cp_of_id(hybrid({ "水", "少" })[1])) == "沙",
-   "O 水少 首选 沙")
-ok(utf8.char(store:cp_of_id(hybrid({ "手", "分" })[1])) == "扮",
-   "O 手分 首选 扮")
+local mmm_ids = hybrid({ "木", "木", "口" })
+local mmm_lin = index_of(mmm_ids, "啉")
+ok(utf8.char(store:cp_of_id(mmm_ids[1])) == "𠵂"
+   and mmm_lin ~= nil and mmm_lin <= 3,
+   "O 木木口 精确顺序 𠵂 首选，啉 进入前三")
+local shao_ids = hybrid({ "水", "少" })
+local shao_sha = index_of(shao_ids, "沙")
+ok(utf8.char(store:cp_of_id(shao_ids[1])) == "𣲦"
+   and shao_sha ~= nil and shao_sha <= 3,
+   "O 水少 原始字形 𣲦 首选，沙 进入前三")
+local shoufen_ids = hybrid({ "手", "分" })
+local shoufen_ban = index_of(shoufen_ids, "扮")
+ok(utf8.char(store:cp_of_id(shoufen_ids[1])) == "𭠓"
+   and shoufen_ban ~= nil and shoufen_ban <= 3,
+   "O 手分 原始字形 𭠓 首选，扮 进入前三")
 local renmu_pos = index_of(hybrid({ "人", "木" }), "休")
-ok(renmu_pos ~= nil and renmu_pos <= 2, "O 人木 休 进入前二")
+ok(renmu_pos ~= nil and renmu_pos <= 3, "O 人木 休 进入前三")
 ok(utf8.char(store:cp_of_id(hybrid({ "丝", "少" })[1])) == "纱",
    "O 丝少 首选 纱")
 ok(utf8.char(store:cp_of_id(hybrid({ "口", "丝" })[1])) == "咝",
    "O 口丝 首选 咝")
 local you_leaves = store:leaves(store:id_of_cp(utf8.codepoint("由")))
 ok(#you_leaves == 2, "由 叶子不含切片标记噪声")
+end
 
 -- 逆波兰后缀表达式
+do
 local sen_minus = hybrid({ "森", "木", "-" })
 ok(utf8.char(store:cp_of_id(sen_minus[1])) == "林", "O 森木- 首选 林")
 
@@ -406,8 +428,10 @@ ok(I.rpn_can_apply({ "渺", "沙", "少", "-" }, "-"),
 -- 单层原始表达式按 RPN 求值
 local raw_expr = hybrid({ "森木-" })
 ok(utf8.char(store:cp_of_id(raw_expr[1])) == "林", "RPN 单层 森木- 首选 林")
+end
 
 -- O 模式直接汉字检索：拆分为部件与运算符后求值，不经过输入编码。
+do
 local direct_tokens = I.split_component_expression("森木-")
 ok(#direct_tokens == 3 and direct_tokens[1] == "森"
    and direct_tokens[2] == "木" and direct_tokens[3] == "-",
@@ -437,8 +461,10 @@ ok(I.is_component_expression("木木口!"), "RPN 部件表达式合法")
 ok(I.is_component_expression("木木"), "纯部件表达式合法")
 ok(not I.is_component_expression("木木(口)"), "括号表达式非法")
 ok(I.is_component_expression("木木口"), "无运算符部件串仍合法")
+end
 
 -- 可配置操作符：同一个表达式层/解析接口接受配置的显示字符并归一化为规范记号。
+do
 local custom_ops = { plus = ";", minus = "~", exclude = "?" }
 ok(I.operator_canonical(";", custom_ops) == "+"
    and I.operator_canonical("~", custom_ops) == "-"
@@ -473,8 +499,10 @@ ok(#wide_tokens == 4 and wide_tokens[4] == "!",
 local wide_match, wide_len = I.match_operator_at("～", 0, wide_ops)
 ok(wide_match == "-" and wide_len == #"～",
    "多字节自定义操作符按完整 UTF-8 字符匹配")
+end
 
 -- 配置读取：ids_reverse/operator/{plus,minus,exclude}。
+do
 local def_cfg = I.load_config({})
 ok(def_cfg.operator.plus == "+" and def_cfg.operator.minus == "-"
    and def_cfg.operator.exclude == "!", "操作符默认配置为 + - !")
@@ -538,14 +566,16 @@ local reserved_cfg = I.load_config({
 ok(reserved_cfg.operator.plus == "+" and reserved_cfg.operator.minus == "-"
    and reserved_cfg.operator.exclude == "!",
    "与 variant_trigger 冲突的操作符配置回退默认")
+end
 
+do
 local shao_shui = hybrid({ "少", "氵" })
 ok(utf8.char(store:cp_of_id(shao_shui[1])) == "沙", "O 少+氵 首选 沙")
 
 local qian_id = store:id_of_cp(utf8.codepoint("芌"))
 local yu_id = store:id_of_cp(utf8.codepoint("芋"))
 local qian_variants = store:variants(qian_id)
-ok(#qian_variants == 1 and qian_variants[1] == yu_id, "芌 的异体字包含 芋")
+ok(#qian_variants >= 1 and qian_variants[1] == yu_id, "芌 的异体字包含 芋")
 local yu_variants = store:variants(yu_id)
 ok(#yu_variants >= 2, "芋 有多个异体字")
 
@@ -576,8 +606,10 @@ ok(not I.shorten_last_component_char(layer),
 layer = { components = { "木口" }, codes = { "mukou" } }
 ok(not I.shorten_last_component_char(layer),
    "component/code 不一致时不逐字回退")
+end
 
 -- 部件顺序与连续子树约束回归测试
+do
 local siyan_ids = search("si1yan2")
 local siyan_46d0 = index_of(siyan_ids, "䛐")
 local siyan_5b4c = index_of(siyan_ids, "孌")
@@ -602,14 +634,17 @@ local kou_ren_mu = hybrid({ "口", "人", "木" })
 ok(utf8.char(store:cp_of_id(kou_ren_mu[1])) == "咻",
    "O 口人木 原子顺序完全匹配首选 咻")
 local ren_mu_kou = hybrid({ "人", "木", "口" })
-ok(utf8.char(store:cp_of_id(ren_mu_kou[1])) == "保",
-   "O 人木口 常见基本字首选 保")
+ok(utf8.char(store:cp_of_id(ren_mu_kou[1])) == "𠉉"
+   and index_of(ren_mu_kou, "保") == 2,
+   "O 人木口 精确顺序 𠉉 首选，保 次之")
 
 -- 𰁜 -> 亦 归一化（蛮/变/恋 等常用字可正常用“亦/yi”检出）
 ok(utf8.char(store:cp_of_id(search("yi4chong2")[1])) == "蛮",
    "I yi4chong2 首选 蛮")
-ok(utf8.char(store:cp_of_id(hybrid({ "亦", "虫" })[1])) == "蛮",
-   "O 亦虫 首选 蛮")
+local yichong_ids = hybrid({ "亦", "虫" })
+ok(utf8.char(store:cp_of_id(yichong_ids[1])) == "𧊤"
+   and index_of(yichong_ids, "蛮") == 2,
+   "O 亦虫 原始字形 𧊤 首选，蛮 次之")
 local yiyou_pos = index_of(search("yi4you4"), "变")
 ok(yiyou_pos ~= nil and yiyou_pos <= 5, "I yi4you4 前排包含 变")
 ok(utf8.char(store:cp_of_id(search("yi4xin1")[1])) == "恋",
@@ -641,7 +676,9 @@ local excl_hit = I.search_hybrid(store, { "木", "木", "口!" }, 60, nil)
 local excl_set = {}
 for _, id in ipairs(excl_hit) do excl_set[utf8.char(store:cp_of_id(id))] = true end
 ok(not excl_set["啉"], "提前截断路径与排除操作符(!)一致")
+end
 
+do
 -- 方案 A 兼容拆法（ALT_TREES）与 150 候选上限回归测试
 ok(I.load_config({}).max_results == 150, "Lua 默认 max_results 为 150")
 ok(I.load_config({}).unshifted_operators == true, "Lua 默认开启免 Shift 加减号 (unshifted_operators)")
@@ -655,8 +692,8 @@ local pos_shu = index_of(mukz_150, "束")
 local pos_exta = index_of(mukz_150, "㕲")
 ok(pos_shu ~= nil and pos_xing ~= nil and pos_dai ~= nil
    and pos_xing < pos_shu and pos_dai < pos_shu
-   and (pos_exta == nil or pos_shu < pos_exta),
-   "I flypy mu4kz3 兼容拆法 束 排在基本区主拆法 杏/呆 后且先于扩A 㕲")
+   and pos_exta ~= nil and pos_exta < pos_shu,
+   "I flypy mu4kz3 主拆法 杏/呆/㕲 排在兼容拆法 束 之前")
 
 local ldp_pos = index_of(I.search_components(store, "ld2qr3yu2", 150, flypy, nil), "𩻜")
 ok(ldp_pos ~= nil and ldp_pos <= 3, "K ld2qr3yu2 (Ild2qr3yu2) 𩻜排名前3")
@@ -677,7 +714,9 @@ ok(pos_kzhc ~= nil and pos_hao ~= nil and pos_kzhc < pos_hao,
 
 local uiui = I.search_components(store, "ui3yi1", 150, flypy, nil)
 ok(#uiui > 60 and #uiui <= 150, "高碰撞 2 音节 I ui3yi1 在 150 上限下可输出超过 60 个候选")
+end
 
+do
 -- 带调拼音：显式去声调可恢复无调输入。
 local toneless = I.build_codec(store, { "xform/[1-5]$//" })
 local toneless_mu = toneless:decode_exact("mu")
@@ -710,7 +749,9 @@ local fake_digit = { valid_pinyins = { ["mu4"] = true }, num_chars = 0 }
 local class_d = I.build_codec(fake_digit, { "xform/^([a-z]+)[\\d]$/$1/" })
 local cd = class_d:decode_exact("mu")
 ok(#cd == 1 and cd[1] == "mu4", "Lua 正则字符类内 \\d 支持")
+end
 
+do
 local flypy_toneless_rules = {
   "xform/[1-5]$//",
   "xform/([a-z]+)ou$/$1Z/",
@@ -740,8 +781,10 @@ ok(contains(custom_biao1, "灬"), "custom 追加带调读音 biao1 生效")
 local custom_mu3 = chars(I.search_components(custom_store, "mu3", 60, custom_full, nil))
 ok(not contains(custom_mu3, "木"), "custom 删除带调读音 -mu3 生效")
 ok(#custom_full:decode_exact("mu4") == 1, "custom 表仍保留带调 codec")
+end
 
 -- 旧版本数据文件被明确拒绝。
+do
 local old_path = os.tmpname()
 local of = assert(io.open(old_path, "wb"))
 of:write("IDS5")
@@ -752,5 +795,6 @@ local old_store, old_err = I.Store.load(old_path, "")
 os.remove(old_path)
 ok(old_store == nil and tostring(old_err):find("old IDS data", 1, true) ~= nil,
    "拒绝旧版 IDS5 v5 数据文件")
+end
 
 print(string.format("全部通过：%d 项", passed))

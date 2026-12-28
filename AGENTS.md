@@ -41,10 +41,10 @@ Chinese; preserve that.
 | `ids_reverse/config.lua` | Schema config parsing, mode flags, and O-mode context state helpers. |
 | `ids_reverse/components.lua` | Rime `processor`, `segmentor`, `translator`, and `filter` implementations. |
 | `data/` | Python/Lua generator, raw input tables, generated derived tables, ignored outputs. |
-| `data/pinyin_readings.txt` | pypinyin 0.55.0 derived tone display / tone-numbered / normal readings used by the C++ builder. |
+| `data/pinyin_readings.txt` | Shared tone display / tone-numbered / normal readings used by both the Python generator and the C++ builder. |
 | `data/nfkd_compat.txt` | 1:1 NFKD compatibility mappings used by the C++ builder. |
 | `tools/generate_data_v6.py` | Python IDS5 v6 generator; reads and writes `data/`. |
-| `tools/export_pinyin.py` / `tools/export_nfkd.py` / `tools/gen_cpp_tables.py` | Regenerate the committed tables; not used at deploy time. |
+| `tools/validate_pinyin_readings.py` / `tools/export_nfkd.py` / `tools/gen_cpp_tables.py` | Validate/regenerate the committed tables; not used at deploy time. |
 | `tools/dump_ids_v6.py` | Inspect and dump `ids_data.bin`. |
 | `tools/ids_data_gen.cc` | Optional CLI for parity tests and manual generation (`IDS_REVERSE_BUILD_DATA_TOOL=ON`). |
 | `.github/workflows/build-ids-data.yml` | Manual data generation, verification, source zip packaging, artifact upload, and Release publishing. |
@@ -149,7 +149,7 @@ python3 tools/dump_ids_v6.py data/ids_data.bin
 
 ```sh
 cd plugins/ids-reverse
-python3 tools/generate_data_v6.py    # requires pypinyin
+python3 tools/generate_data_v6.py
 ```
 
 It reads its inputs from `data/` and writes `data/ids_index.txt`,
@@ -164,7 +164,7 @@ It reads its inputs from `data/` and writes `data/ids_index.txt`,
 - All pinyin index keys are tone-numbered: lowercase ASCII pinyin with a trailing
   tone digit `1–5` (neutral tone = `5`, `ü` written as `v`), e.g. `mu4`, `lv4`,
   `de5`. `PY`, `PY_CHAR` and `PY_POST` share the same key format.
-- `PY_CHAR` maps every tone-numbered pinyin (including `pypinyin` heteronyms) to
+- `PY_CHAR` maps every tone-numbered pinyin (including heteronyms from `pinyin_readings.txt`) to
   all character ids, sorted by frequency. Exact single-syllable candidates are not
   capped; prefix matches keep the caller's limit.
 - The generator emits text intermediates and the binary; do not hand-edit any

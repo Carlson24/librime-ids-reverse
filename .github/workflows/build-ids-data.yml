@@ -42,13 +42,12 @@ jobs:
 
       - name: Install data generator dependencies
         run: |
-          python -m pip install --no-cache-dir pypinyin==0.55.0 clang-format==23.1.5
+          python -m pip install --no-cache-dir clang-format==23.1.5
 
-      - name: Verify derived C++ tables
+      - name: Verify data tables
         working-directory: data
         run: |
-          python3 ../tools/export_pinyin.py > /tmp/pinyin_readings.txt
-          diff -u pinyin_readings.txt /tmp/pinyin_readings.txt
+          python3 ../tools/validate_pinyin_readings.py pinyin_readings.txt
           python3 ../tools/export_nfkd.py > /tmp/nfkd_compat.txt
           diff -u nfkd_compat.txt /tmp/nfkd_compat.txt
           python3 ../tools/gen_cpp_tables.py \
@@ -84,8 +83,7 @@ jobs:
             <用户数据目录>/ids_reverse/
 
           C++ 插件会在维护部署时自动生成 build/ids_data.bin。
-          Lua 版仍可从仓库获取 tools/generate_data_v6.py 生成
-          （需要 pypinyin==0.55.0）。
+          Lua 版仍可从仓库获取 tools/generate_data_v6.py 生成。
 
           文件说明：
             IDS_raw.TXT                       BabelStone IDS 基础数据
@@ -94,7 +92,7 @@ jobs:
             EquivalentUnifiedIdeograph.txt    康熙部首/兼容字等价映射
             ids_variants.txt                  异体字关系
             wanxiang_charset.dict.yaml        常用字优先级
-            pinyin_readings.txt               pypinyin 0.55.0 派生读音表
+            pinyin_readings.txt               共享汉字读音表
             nfkd_compat.txt                   NFKD 兼容汉字映射
             excel_sheet2_pinyin.json          部件读音补充（Python 生成器使用）
           EOF
@@ -218,7 +216,7 @@ jobs:
           - 提交：\`${{ github.sha }}\`
           - 运行：[${{ github.run_number }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
           - Python：3.14
-          - pypinyin：0.55.0
+          - 读音表：\`pinyin_readings.txt\`（随仓库提交）
           - 数据文件：\`ids_data.bin\`，${size} 字节（约 ${size_mb} MB）
           - 数据文件 SHA256：\`${{ steps.meta.outputs.sha }}\`
           - 源文件包：\`ids_reverse_data_sources.zip\`，${sources_size} 字节（约 ${sources_size_mb} MB）
