@@ -321,6 +321,12 @@
 #
 # CJK Unified Ideographs (20,992 characters)
 # 20,902 characters added in Unicode version 1.0.1 (June 1992)
+U+32FF	㋿	^⿰令和$
+U+337B	㍻	^⿰平成$
+U+337C	㍼	^⿰昭和$
+U+337D	㍽	^⿰大正$
+U+337E	㍾	^⿰明治$
+U+337F	㍿	^⿱⿰株式⿰会社$
 U+4E00	一	^一$(GHTJKPV)
 U+4E01	丁	^⿱一亅$(GHTJKPV)
 U+4E02	丂	^⿱一㇉$(GTJ)
@@ -27934,6 +27940,11 @@ U+4DBE	䶾	^⿰臾欠$(TB)
 U+4DBF	䶿	^⿰飠儿$(T)
 # CJK Unified Ideographs Extension B (42,720 characters)
 # 42,711 characters added in Unicode version 3.1 (March 2001)
+U+1D372	𝍲	^一$
+U+1D373	𝍳	^⿱一丨$
+U+1D374	𝍴	^⿱一卜$
+U+1D375	𝍵	^⿱一⿰丨卜$
+U+1D376	𝍶	^⿱一止$
 U+20000	𠀀	^𠀀$(GT)
 U+20001	𠀁	^⿻一㇉$(G)
 U+20002	𠀂	^⿱一乙$(T)

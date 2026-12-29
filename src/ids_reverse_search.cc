@@ -155,8 +155,8 @@ const hash_set<std::string>& AtomicComponentsInternal() {
       "豸", "赤", "革", "风", "飞", "饣", "首", "骨", "鬼", "鼎", "鼓", "鼠",
       "鼻", "齐", "齿", "龙", "龟", "几", "八", "巴", "电", "习",
       // Canon() 归一后的代表字形
-      "⺡", "⺣", "⺅", "龵", "⺖", "⺾", "⺬", "⺭", "⻐", "⻠", "⺰", "⺲",
-      "⻌", "⻖", "⺩", "⺙", "⺹", "⻊", "⺫", "⺮", "⺉", "⺶", "㇒", "㇐",
+      "⺡", "⺣", "⺅", "龵", "⺖", "⺾", "⺬", "衣", "⻐", "⻠", "⺰", "犬",
+      "⻌", "⻖", "⺩", "⺙", "⺹", "⻊", "网", "⺮", "⺉", "⺶", "㇒", "㇐",
       "㇑", "㇔", "㇏", "㇀", "乛", "亅"};
   return kAtomic;
 }
@@ -2786,6 +2786,103 @@ std::vector<std::string> SplitComponentExpression(
   return tokens;
 }
 
+namespace {
+
+std::vector<std::vector<std::string>> ExpandOnewayVariants(
+    const std::vector<std::string>& components) {
+  static const std::pair<const char*, const char*> kOneway[] = {
+      {"口", "囗"},
+      {"日", "曰"},
+      {"八", "丷"},
+  };
+  std::vector<std::vector<std::string>> variants;
+  for (size_t i = 0; i < components.size(); ++i) {
+    for (const auto& kv : kOneway) {
+      if (components[i] == kv.first) {
+        std::vector<std::string> copy = components;
+        copy[i] = kv.second;
+        variants.push_back(std::move(copy));
+      }
+    }
+  }
+  return variants;
+}
+
+std::vector<hash_set<uint16_t>> CollectStrictTokenSets(
+    const IdsStore& store,
+    const std::vector<std::string>& components) {
+  // 偏旁/难打部件严格过滤（⻗ 在 IDS 源中出现 0 次，故不包含）。
+  static const std::vector<std::vector<const char*>> kStrictGroups = {
+      {"氵", "⺡", "氺"}, {"灬", "⺣"},       {"亻", "𠆢", "⺅"},
+      {"扌", "龵"},       {"忄", "⺖", "⺗"}, {"艹", "⺾", "⻀"},
+      {"礻", "⺬", "⺭"}, {"衤", "𧘇"},       {"钅", "釒", "⻐"},
+      {"饣", "飠", "⻠", "𩙿"},                {"纟", "糹", "⺰"},
+      {"犭"},             {"辶", "⻌", "⻍"}, {"阝", "⻖", "⻏"},
+      {"攵", "⺙"},       {"耂", "⺹"},       {"⻊", "𧾷"},
+      {"罒", "网", "⺱", "⺲"},                {"⺮", "𥫗"},
+      {"刂", "⺈", "⺉"}, {"⺶", "⺷", "𦍌"}, {"讠", "訁"},
+      {"牜", "⺧"},       {"𰁜"},             {"曰"},
+  };
+  std::vector<hash_set<uint16_t>> sets;
+  for (const auto& comp : components) {
+    for (const auto& grp : kStrictGroups) {
+      bool found = false;
+      for (const char* member : grp) {
+        if (comp == member) {
+          found = true;
+          break;
+        }
+      }
+      if (!found)
+        continue;
+      hash_set<uint16_t> tset;
+      for (const char* member : grp) {
+        uint16_t tid = 0;
+        if (store.FindToken(member, &tid))
+          tset.insert(tid);
+      }
+      if (!tset.empty())
+        sets.push_back(std::move(tset));
+      break;
+    }
+  }
+  return sets;
+}
+
+bool CandidateMatchesStrictSets(const IdsStore& store,
+                                uint32_t id,
+                                const std::vector<hash_set<uint16_t>>& sets) {
+  for (const auto& tset : sets) {
+    bool matched = false;
+    const uint16_t* leaves = nullptr;
+    uint16_t leaf_n = 0;
+    store.Leaves(id, &leaves, &leaf_n);
+    for (uint16_t i = 0; i < leaf_n; ++i) {
+      if (tset.count(leaves[i])) {
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) {
+      store.ForEachAltTree(id, [&](const uint16_t* alt_leaves, uint16_t ln,
+                                   const uint16_t*, uint16_t) {
+        for (uint16_t i = 0; i < ln; ++i) {
+          if (tset.count(alt_leaves[i])) {
+            matched = true;
+            return false;
+          }
+        }
+        return true;
+      });
+    }
+    if (!matched)
+      return false;
+  }
+  return true;
+}
+
+}  // namespace
+
 std::vector<uint32_t> SearchHybrid(IdsStore& store,
                                    const std::vector<std::string>& components,
                                    size_t max_results,
@@ -2849,22 +2946,128 @@ std::vector<uint32_t> SearchHybrid(IdsStore& store,
     size_t pos = 0;
     single_self_cp = DecodeNext(components[0], &pos);
   }
+  auto strict_sets = CollectStrictTokenSets(store, current);
   size_t fetch_limit = single_self_cp ? (max_results + 1) : max_results;
+  if (!strict_sets.empty())
+    fetch_limit = std::max<size_t>(fetch_limit * 6, 400);
+
+  auto is_exact_leaf_count = [&](uint32_t id, size_t n) {
+    const uint16_t* leaves = nullptr;
+    uint16_t leaf_n = 0;
+    store.Leaves(id, &leaves, &leaf_n);
+    if (leaf_n == n)
+      return true;
+    bool exact = false;
+    store.ForEachAltTree(id, [&](const uint16_t*, uint16_t ln, const uint16_t*,
+                                 uint16_t) {
+      if (ln == n) {
+        exact = true;
+        return false;
+      }
+      return true;
+    });
+    return exact;
+  };
+  std::vector<uint32_t> merged;
+  hash_set<uint32_t> seen;
+  merged.reserve(max_results);
+  auto accept_id = [&](uint32_t id) {
+    if (merged.size() >= max_results)
+      return true;
+    if (seen.count(id))
+      return false;
+    if (single_self_cp && store.CpOfId(id) == single_self_cp)
+      return false;
+    if (!strict_sets.empty() &&
+        !CandidateMatchesStrictSets(store, id, strict_sets)) {
+      return false;
+    }
+    seen.insert(id);
+    merged.push_back(id);
+    return merged.size() >= max_results;
+  };
+
   std::vector<uint32_t> results = SearchByLeaves(
       store, current, nullptr, fetch_limit, disabled_blocks, exclude_entries);
-  if (single_self_cp) {
-    std::vector<uint32_t> filtered;
-    filtered.reserve(std::min(max_results, results.size()));
+  auto oneway_variants = ExpandOnewayVariants(current);
+  if (oneway_variants.empty()) {
     for (uint32_t id : results) {
-      if (store.CpOfId(id) == single_self_cp)
-        continue;
-      filtered.push_back(id);
-      if (filtered.size() >= max_results)
+      if (accept_id(id))
         break;
     }
-    return filtered;
+  } else {
+    const size_t target_len = current.size();
+    auto is_exact_primary_or_atom = [&](uint32_t id, size_t n) {
+      const uint16_t* leaves = nullptr;
+      uint16_t leaf_n = 0;
+      store.Leaves(id, &leaves, &leaf_n);
+      if (leaf_n == n)
+        return true;
+      const uint16_t* atoms = nullptr;
+      uint16_t atom_n = 0;
+      store.Atomics(id, &atoms, &atom_n);
+      if (atom_n == n)
+        return true;
+      bool exact = false;
+      store.ForEachAltTree(id, [&](const uint16_t*, uint16_t ln,
+                                   const uint16_t*, uint16_t) {
+        if (ln == n) {
+          exact = true;
+          return false;
+        }
+        return true;
+      });
+      return exact;
+    };
+    const size_t extra_limit = std::min<size_t>(max_results, 60);
+    std::vector<std::vector<uint32_t>> extra_lists;
+    extra_lists.reserve(oneway_variants.size());
+    for (const auto& variant : oneway_variants) {
+      extra_lists.push_back(SearchByLeaves(store, variant, nullptr, extra_limit,
+                                           disabled_blocks, exclude_entries));
+    }
+    size_t last_exact = 0;
+    for (size_t i = 0; i < results.size(); ++i) {
+      if (is_exact_primary_or_atom(results[i], target_len)) {
+        last_exact = i + 1;
+      } else {
+        break;
+      }
+    }
+    for (size_t i = 0; i < last_exact; ++i) {
+      if (accept_id(results[i]))
+        break;
+    }
+    if (merged.size() < max_results) {
+      for (const auto& extra : extra_lists) {
+        for (uint32_t id : extra) {
+          if (store.Hot(id).block == 0 && is_exact_leaf_count(id, target_len) &&
+              accept_id(id)) {
+            break;
+          }
+        }
+        if (merged.size() >= max_results)
+          break;
+      }
+    }
+    if (merged.size() < max_results) {
+      for (size_t i = last_exact; i < results.size(); ++i) {
+        if (accept_id(results[i]))
+          break;
+      }
+    }
+    if (merged.size() < max_results) {
+      for (const auto& extra : extra_lists) {
+        for (uint32_t id : extra) {
+          if (accept_id(id))
+            break;
+        }
+        if (merged.size() >= max_results)
+          break;
+      }
+    }
   }
-  return results;
+  return merged;
 }
 
 std::vector<uint32_t> GetPinyinCandidates(IdsStore& store,

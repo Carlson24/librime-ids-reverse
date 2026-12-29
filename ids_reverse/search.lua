@@ -56,9 +56,9 @@ local function create_search_module(text, store_mod)
     ["龟"] = true, ["几"] = true, ["八"] = true, ["巴"] = true, ["电"] = true,
     ["习"] = true,
     ["⺡"] = true, ["⺣"] = true, ["⺅"] = true, ["龵"] = true, ["⺖"] = true,
-    ["⺾"] = true, ["⺬"] = true, ["⺭"] = true, ["⻐"] = true, ["⻠"] = true,
-    ["⺰"] = true, ["⺲"] = true, ["⻌"] = true, ["⻖"] = true, ["⺩"] = true,
-    ["⺙"] = true, ["⺹"] = true, ["⺫"] = true, ["⺉"] = true, ["⺶"] = true,
+    ["⺾"] = true, ["⺬"] = true, ["衣"] = true, ["⻐"] = true, ["⻠"] = true,
+    ["⺰"] = true, ["犬"] = true, ["⻌"] = true, ["⻖"] = true, ["⺩"] = true,
+    ["⺙"] = true, ["⺹"] = true, ["网"] = true, ["⺉"] = true, ["⺶"] = true,
     ["㇒"] = true, ["㇐"] = true, ["㇑"] = true, ["㇔"] = true, ["㇏"] = true,
     ["㇀"] = true, ["乛"] = true, ["亅"] = true,
   }
@@ -2545,6 +2545,109 @@ local function create_search_module(text, store_mod)
     return tokens
   end
 
+  -- 单向兼容扩展：常见字查询时额外合并对应的专有/难打部件，反向不合并。
+  local ONEWAY_INCLUDE = {
+    ["口"] = { "囗" },
+    ["日"] = { "曰" },
+    ["八"] = { "丷" },
+  }
+
+  -- 偏旁/难打部件严格过滤：显式输入这些部件时，要求候选的原始叶子（主拆或兼容拆法）
+  -- 确实包含该部件组中的字形，不混入对应的常见整字（如 水/火/人/四/日 等）。
+  -- 注意：⻗ 在 IDS 源中出现 0 次（均记为 雨），故不加入过滤。
+  local STRICT_RADICAL_ALLOWED = {}
+  local STRICT_RADICAL_GROUPS = {
+    { "氵", "⺡", "氺" },
+    { "灬", "⺣" },
+    { "亻", "𠆢", "⺅" },
+    { "扌", "龵" },
+    { "忄", "⺖", "⺗" },
+    { "艹", "⺾", "⻀" },
+    { "礻", "⺬", "⺭" },
+    { "衤", "𧘇" },
+    { "钅", "釒", "⻐" },
+    { "饣", "飠", "⻠", "𩙿" },
+    { "纟", "糹", "⺰" },
+    { "犭" },
+    { "辶", "⻌", "⻍" },
+    { "阝", "⻖", "⻏" },
+    { "攵", "⺙" },
+    { "耂", "⺹" },
+    { "⻊", "𧾷" },
+    { "罒", "网", "⺱", "⺲" },
+    { "⺮", "𥫗" },
+    { "刂", "⺈", "⺉" },
+    { "⺶", "⺷", "𦍌" },
+    { "讠", "訁" },
+    { "牜", "⺧" },
+    { "𰁜" },
+    { "曰" },
+  }
+  for _, grp in ipairs(STRICT_RADICAL_GROUPS) do
+    local allow = {}
+    for _, ch in ipairs(grp) do allow[ch] = true end
+    for _, ch in ipairs(grp) do STRICT_RADICAL_ALLOWED[ch] = allow end
+  end
+
+  local function collect_strict_token_sets(store, components)
+    local sets = {}
+    for _, comp in ipairs(components) do
+      local allow = STRICT_RADICAL_ALLOWED[comp]
+      if allow then
+        local tset = {}
+        local any = false
+        for ch in pairs(allow) do
+          local tid = store:find_token(ch)
+          if tid and tid ~= NO_TOKEN then
+            tset[tid] = true
+            any = true
+          end
+        end
+        if any then sets[#sets + 1] = tset end
+      end
+    end
+    return sets
+  end
+
+  local function candidate_matches_strict_sets(store, id, strict_sets)
+    for _, tset in ipairs(strict_sets) do
+      local matched = false
+      local leaves = store:leaves(id)
+      for _, tid in ipairs(leaves) do
+        if tset[tid] then matched = true; break end
+      end
+      if not matched then
+        local alts = store:alt_trees(id)
+        for _, alt in ipairs(alts) do
+          local aleaves = alt.leaves or alt
+          for _, tid in ipairs(aleaves) do
+            if tset[tid] then matched = true; break end
+          end
+          if matched then break end
+        end
+      end
+      if not matched then return false end
+    end
+    return true
+  end
+
+  local function expand_oneway_variants(components)
+    local variants = {}
+    for i, comp in ipairs(components) do
+      local extras = ONEWAY_INCLUDE[comp]
+      if extras then
+        for _, alt in ipairs(extras) do
+          local copy = {}
+          for j, c in ipairs(components) do
+            copy[j] = (j == i) and alt or c
+          end
+          variants[#variants + 1] = copy
+        end
+      end
+    end
+    return variants
+  end
+
   --- O 模式（汉字部件检字）：求值 RPN 状态层并检索复合汉字 ID 列表。
   --- 只处理汉字部件与运算符，不读取拼写代数或输入编码。
   function M.search_hybrid(store, components, max_results, disabled_blocks)
@@ -2601,21 +2704,97 @@ local function create_search_module(text, store_mod)
        and has_han_char(components[1]) then
       single_self_cp = decode_next(components[1], 0)
     end
+    local strict_sets = collect_strict_token_sets(store, current)
     local fetch_limit = single_self_cp ~= 0 and (max_results + 1) or max_results
+    if #strict_sets > 0 then
+      local boosted = fetch_limit * 6
+      if boosted < 400 then boosted = 400 end
+      fetch_limit = boosted
+    end
     local results = search_by_leaves(store, current, nil, fetch_limit,
                                      disabled_blocks, exclude_entries)
-    if single_self_cp ~= 0 then
-      local filtered = {}
+    local oneway_variants = expand_oneway_variants(current)
+    local function is_exact_leaf_count(id, n)
+      if #store:leaves(id) == n then return true end
+      for _, alt in ipairs(store:alt_trees(id)) do
+        local aleaves = alt.leaves or alt
+        if #aleaves == n then return true end
+      end
+      return false
+    end
+    local merged, seen = {}, {}
+    local function accept_id(id)
+      if #merged >= max_results then return true end
+      if not seen[id]
+         and (single_self_cp == 0 or store:cp_of_id(id) ~= single_self_cp)
+         and (#strict_sets == 0
+              or candidate_matches_strict_sets(store, id, strict_sets)) then
+        seen[id] = true
+        merged[#merged + 1] = id
+      end
+      return #merged >= max_results
+    end
+    if #oneway_variants == 0 then
       for _, id in ipairs(results) do
-        if store:cp_of_id(id) ~= single_self_cp then
-          filtered[#filtered + 1] = id
-          if #filtered >= max_results then break end
+        if accept_id(id) then break end
+      end
+    else
+      local target_len = #current
+      local function is_exact_primary_or_atom(id, n)
+        if #store:leaves(id) == n or #store:atomics(id) == n then return true end
+        for _, alt in ipairs(store:alt_trees(id)) do
+          local aleaves = alt.leaves or alt
+          if #aleaves == n then return true end
+        end
+        return false
+      end
+      local extra_lists = {}
+      local extra_limit = max_results < 60 and max_results or 60
+      for _, variant in ipairs(oneway_variants) do
+        extra_lists[#extra_lists + 1] =
+            search_by_leaves(store, variant, nil, extra_limit,
+                             disabled_blocks, exclude_entries)
+      end
+      -- 1) 原样输出主查询开头的精确匹配前缀（不限区块，保证主查询首选与排序 100% 不变）
+      local last_exact = 0
+      for idx, id in ipairs(results) do
+        if is_exact_primary_or_atom(id, target_len) then
+          last_exact = idx
+        else
+          break
         end
       end
-      results = filtered
+      for idx = 1, last_exact do
+        if accept_id(results[idx]) then break end
+      end
+      -- 2) 插入单向兼容的基本区精确命中（如 O 口玉 -> 国、O 口大 -> 因、O 口木 -> 困）
+      if #merged < max_results then
+        for _, extra in ipairs(extra_lists) do
+          for _, id in ipairs(extra) do
+            if store:hot_block(id) == 0 and is_exact_leaf_count(id, target_len) then
+              if accept_id(id) then break end
+            end
+          end
+          if #merged >= max_results then break end
+        end
+      end
+      -- 3) 输出主查询剩余候选，再用单向其余候选补齐
+      if #merged < max_results then
+        for idx = last_exact + 1, #results do
+          if accept_id(results[idx]) then break end
+        end
+      end
+      if #merged < max_results then
+        for _, extra in ipairs(extra_lists) do
+          for _, id in ipairs(extra) do
+            if accept_id(id) then break end
+          end
+          if #merged >= max_results then break end
+        end
+      end
     end
-    cache_put(hybrid_cache, cache_key, results, 256)
-    return results
+    cache_put(hybrid_cache, cache_key, merged, 256)
+    return merged
   end
 
   --- 根据标准拼音精确获取按字频排序的单字部件候选。
