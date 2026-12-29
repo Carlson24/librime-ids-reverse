@@ -943,27 +943,53 @@ bool Builder::ParseBabelstone() {
         break;
       }
     }
-    std::string clean = RemoveAsciiParenGroups(selected);
-    std::string replaced;
-    for (char c : clean) {
-      if (c != '^' && c != '$')
-        replaced.push_back(c);
-    }
-    clean = Trim(ReplaceCurly(replaced, BabelStoneCurly));
+    auto clean_babelstone = [](const std::string& raw_seq) {
+      std::string s = RemoveAsciiParenGroups(raw_seq);
+      std::string replaced;
+      replaced.reserve(s.size());
+      for (char c : s) {
+        if (c != '^' && c != '$')
+          replaced.push_back(c);
+      }
+      return Trim(ReplaceCurly(replaced, BabelStoneCurly));
+    };
+    auto extract_subs = [&](const std::string& seq) {
+      std::vector<std::string> out;
+      for (const auto& tok : Utf8Chars(seq)) {
+        uint32_t cp = FirstCp(tok);
+        if (IsIdsOperator(cp) || tok == ch || !IsValidComp(tok))
+          continue;
+        out.push_back(tok);
+      }
+      return out;
+    };
+    std::string clean = clean_babelstone(selected);
     if (char_primary_ids_.find(ch) == char_primary_ids_.end())
       char_primary_ids_[ch] = clean;
 
-    std::vector<std::string> subs;
-    for (const auto& tok : Utf8Chars(clean)) {
-      uint32_t cp = FirstCp(tok);
-      if (IsIdsOperator(cp) || tok == ch || !IsValidComp(tok))
-        continue;
-      subs.push_back(tok);
-    }
+    auto& all_trees = char_all_trees_[ch];
+    std::set<std::vector<std::string>> seen_sigs(all_trees.begin(),
+                                                 all_trees.end());
+    std::vector<std::string> subs = extract_subs(clean);
     if (!subs.empty()) {
       if (char_tree_.find(ch) == char_tree_.end())
         char_tree_[ch] = subs;
-      char_all_trees_[ch].push_back(subs);
+      if (seen_sigs.insert(subs).second)
+        all_trees.push_back(subs);
+    }
+    auto tree_it = char_tree_.find(ch);
+    const size_t prim_len = tree_it == char_tree_.end() ? 0 : tree_it->second.size();
+    for (size_t i = 2; i < parts.size(); ++i) {
+      const std::string& alt_raw = parts[i];
+      if (alt_raw == selected || alt_raw.find("？") != std::string::npos ||
+          alt_raw.find("㇯") != std::string::npos) {
+        continue;
+      }
+      std::vector<std::string> alt_subs = extract_subs(clean_babelstone(alt_raw));
+      if (alt_subs.empty() || (alt_subs.size() == 1 && prim_len >= 2))
+        continue;
+      if (seen_sigs.insert(alt_subs).second)
+        all_trees.push_back(std::move(alt_subs));
     }
   }
   return true;
