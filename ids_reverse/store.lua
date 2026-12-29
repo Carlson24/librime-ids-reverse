@@ -437,7 +437,7 @@ local function create_store_module(text)
     local required = {
       SEC_CP2ID, SEC_ID2CP, SEC_HOT, SEC_COLD_IDX, SEC_LEAVES, SEC_ATOMS,
       SEC_COLD, SEC_POST, SEC_KEY_LOOKUP, SEC_TOKENS, SEC_PY, SEC_PY_CHAR,
-      SEC_KEY_REC, SEC_LEAF_STRUCT,
+      SEC_KEY_REC, SEC_LEAF_STRUCT, SEC_TOK_CANON,
     }
     for _, t in ipairs(required) do
       if not self.sections[t] then
@@ -480,6 +480,10 @@ local function create_store_module(text)
       self:close()
       return nil, "bad LEAF_STRUCT section"
     end
+    if self.leaf_struct_count < self.num_chars then
+      self:close()
+      return nil, "bad LEAF_STRUCT section"
+    end
     if self.sections[SEC_LEAF_IDX] then
       self.leaf_idx_off = self.sections[SEC_LEAF_IDX].off
       self.leaf_idx_len = self.sections[SEC_LEAF_IDX].len
@@ -515,6 +519,10 @@ local function create_store_module(text)
       return nil, "bad PY_CHAR section"
     end
     self:parse_key_recs()
+    if self.num_key_recs ~= self.num_keys then
+      self:close()
+      return nil, "bad KEY_REC section"
+    end
     self:parse_atomic_set()
     self.custom_disabled_blocks = {}
     if custom_path and custom_path ~= "" then
@@ -1528,8 +1536,8 @@ local function create_store_module(text)
     if config.custom_path and config.custom_path ~= "" then
       custom = resolve_data_path(config.custom_path)
     end
-    if store_instance and store_instance.path == data
-       and (store_instance.custom_path or "") == custom then
+    -- 与 C++ IdsStore 单例保持一致：进程内首次成功加载后不再按路径重载。
+    if store_instance then
       local s = store_instance
       for b in pairs(s.custom_disabled_blocks) do
         config.disabled_blocks[b] = true

@@ -230,6 +230,26 @@ std::string BuildHybridInput(const ReverseConfig& config,
   return input;
 }
 
+// 进入 O 模式时临时关闭 _auto_commit；退出 O 模式时恢复。
+// 与 Lua 组件的 enter_o_mode / leave_o_mode 保持相同生命周期。
+void EnterOMode(Context* ctx) {
+  if (!ctx)
+    return;
+  if (ctx->get_option("_auto_commit")) {
+    ctx->set_property(kSavedAutoCommitProperty, "1");
+    ctx->set_option("_auto_commit", false);
+  }
+}
+
+void LeaveOMode(Context* ctx) {
+  if (!ctx)
+    return;
+  if (ctx->get_property(kSavedAutoCommitProperty) == "1") {
+    ctx->set_property(kSavedAutoCommitProperty, "");
+    ctx->set_option("_auto_commit", true);
+  }
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -299,10 +319,6 @@ void IdsReverseProcessor::OnSelectBefore(Context* ctx) {
     if (cand->end() > 0 && cand->end() < input.size())
       selected_tail_ = input.substr(cand->end());
   }
-  // 选择期间临时关闭自动上屏，交给 OnSelectAfter 统一处理。
-  saved_auto_commit_ = ctx->get_option("_auto_commit");
-  if (saved_auto_commit_)
-    ctx->set_option("_auto_commit", false);
 }
 
 void IdsReverseProcessor::OnSelectAfter(Context* ctx) {
@@ -311,13 +327,12 @@ void IdsReverseProcessor::OnSelectAfter(Context* ctx) {
   has_selection_ = false;
   std::string tail = std::move(selected_tail_);
   selected_tail_.clear();
-  const bool restore_auto_commit = saved_auto_commit_;
-  saved_auto_commit_ = false;
 
   if (selected_is_result_) {
     engine_->CommitText(selected_text_);
     ctx->set_property(kVariantsProperty, "");
     ctx->set_property(kVariantsResultProperty, "");
+    LeaveOMode(ctx);
     ctx->Clear();
   } else {
     ctx->set_property(kVariantsProperty, "");
@@ -335,9 +350,6 @@ void IdsReverseProcessor::OnSelectAfter(Context* ctx) {
     }
     ctx->set_input(base + text + "'" + tail);
   }
-
-  if (restore_auto_commit && !ctx->get_option("_auto_commit"))
-    ctx->set_option("_auto_commit", true);
 }
 
 void IdsReverseProcessor::ResetContext(Context* ctx) {
@@ -350,11 +362,7 @@ void IdsReverseProcessor::OnUpdate(Context* ctx) {
   if (resetting_)
     return;
   if (!IsReverseActive(ctx, config_.hybrid.prefix)) {
-    if (saved_auto_commit_) {
-      saved_auto_commit_ = false;
-      if (!ctx->get_option("_auto_commit"))
-        ctx->set_option("_auto_commit", true);
-    }
+    LeaveOMode(ctx);
     if (ctx->input().empty()) {
       if (!ctx->get_property(kHybridStateProperty).empty())
         ctx->set_property(kHybridStateProperty, "");
@@ -393,6 +401,7 @@ bool IdsReverseProcessor::HandleIdsHotkey(const rime::KeyEvent& key_event,
   if (ids.empty())
     return false;
   engine_->CommitText(ids);
+  LeaveOMode(ctx);
   ctx->Clear();
   return true;
 }
@@ -450,6 +459,7 @@ bool IdsReverseProcessor::TryReplaceComposition(Context* ctx, size_t index) {
   ctx->set_input(input);
   if (ctx->caret_pos() != ctx->input().size())
     ctx->set_caret_pos(ctx->input().size());
+  EnterOMode(ctx);
   return true;
 }
 
@@ -534,6 +544,7 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
   const bool alt = key_event.alt();
 
   if (!IsReverseActive(ctx, config_.hybrid.prefix)) {
+    LeaveOMode(ctx);
     if (!ctx->get_option("ascii_mode") && !ctrl && !alt &&
         !ctx->IsComposing()) {
       if (repr == config_.search.prefix) {
@@ -542,15 +553,19 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
       }
       if (repr == config_.hybrid.prefix) {
         ctx->PushInput(config_.hybrid.prefix);
+        EnterOMode(ctx);
         return rime::kAccepted;
       }
     }
     return rime::kNoop;
   }
 
+  EnterOMode(ctx);
+
   if (code == XK_Escape || repr == "Escape") {
     ctx->set_property(kVariantsProperty, "");
     ctx->set_property(kVariantsResultProperty, "");
+    LeaveOMode(ctx);
     ctx->Clear();
     return rime::kAccepted;
   }
@@ -559,6 +574,7 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
     HybridState st = ReadHybridState(ctx, config_.hybrid.prefix);
     if (st.components.empty() && st.pending.empty()) {
       engine_->CommitText(config_.hybrid.prefix);
+      LeaveOMode(ctx);
       ctx->Clear();
       return rime::kAccepted;
     }
@@ -641,6 +657,7 @@ rime::ProcessResult IdsReverseProcessor::ProcessKeyEvent(
         RetagLastSegmentForTranslation(ctx, config_);
       }
     } else {
+      LeaveOMode(ctx);
       ctx->Clear();
     }
     return rime::kAccepted;
@@ -933,8 +950,17 @@ bool IdsReverseSegmentor::Proceed(Segmentation* segmentation) {
       seg.tags.insert("confirmed_component");
     } else {
       seg = Segment(static_cast<int>(start), static_cast<int>(input.size()));
-      seg.tags.insert("abc");
-      seg.tags.insert("hanzi_component");
+      const std::string seg_text = input.substr(start);
+      const bool is_variant_lookup =
+          ctx && !config_.variant_trigger.empty() &&
+          EndsWith(seg_text, config_.variant_trigger) &&
+          !ctx->get_property(kVariantsProperty).empty();
+      if (is_variant_lookup) {
+        seg.tags.insert("hanzi_component");
+      } else {
+        seg.tags.insert("abc");
+        seg.tags.insert("hanzi_component");
+      }
     }
   }
 
@@ -995,8 +1021,12 @@ class HybridFilterTranslation : public rime::PrefetchTranslation {
         continue;
       }
       an<Candidate> genuine = Candidate::GetGenuineCandidate(next);
-      const std::string& type = genuine ? genuine->type() : next->type();
-      if (type == "ids_reverse" || type == "hanzi_result" ||
+      const std::string& outer_type = next->type();
+      const std::string& type = genuine ? genuine->type() : outer_type;
+      auto is_result_type = [](const std::string& t) {
+        return t == "ids_reverse" || t == "hanzi_result";
+      };
+      if (is_result_type(type) || is_result_type(outer_type) ||
           type == "hanzi_component") {
         cache_.push_back(next);
         continue;
@@ -1009,7 +1039,7 @@ class HybridFilterTranslation : public rime::PrefetchTranslation {
       const bool component_stage = seg.HasTag("hanzi_component");
       if (!component_stage)
         continue;
-      if (next->end() == seg.end &&
+      if (next->start() >= seg.start && next->end() <= seg.end &&
           IsComponentExpression(next->text(), operators_) &&
           seen_.insert(next->text()).second) {
         cache_.push_back(New<rime::ShadowCandidate>(next, "hanzi_component"));
@@ -1039,8 +1069,7 @@ bool IdsReverseFilter::AppliesToSegment(Segment* segment) {
   if (!ctx || !segment || ctx->get_option("ascii_mode"))
     return false;
   const std::string& inp = ctx->input();
-  if (inp == config_.search.prefix && segment->start == 0 &&
-      segment->end == static_cast<size_t>(config_.search.prefix.size())) {
+  if (inp == config_.search.prefix) {
     suppress_ = true;
     return true;
   }

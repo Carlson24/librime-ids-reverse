@@ -50,7 +50,6 @@ class IdsReverseProcessor : public rime::Processor {
   std::string selected_text_;
   std::string selected_component_;
   std::string selected_tail_;
-  bool saved_auto_commit_ = false;
   bool resetting_ = false;
   rime::KeyEvent variant_replace_key_;
   bool has_variant_replace_key_ = false;

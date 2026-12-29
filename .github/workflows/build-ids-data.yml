@@ -27,7 +27,64 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  cpp-parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout librime
+        uses: actions/checkout@v7
+        with:
+          repository: rime/librime
+          path: librime
+
+      - name: Checkout ids-reverse plugin
+        uses: actions/checkout@v7
+        with:
+          path: librime/plugins/ids-reverse
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Install C++ build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            cmake \
+            ninja-build \
+            libboost-dev \
+            libboost-locale-dev \
+            libyaml-cpp-dev \
+            libleveldb-dev \
+            libmarisa-dev \
+            libopencc-dev
+
+      - name: Configure C++ build
+        run: |
+          cmake -S librime -B librime/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_EXTERNAL_PLUGINS=ON \
+            -DBUILD_MERGED_PLUGINS=OFF \
+            -DBUILD_SEPARATE_LIBS=OFF \
+            -DBUILD_TEST=OFF \
+            -DBUILD_SAMPLE=OFF \
+            -DIDS_REVERSE_BUILD_DATA_TOOL=ON
+
+      - name: Build plugin and data generator
+        run: |
+          cmake --build librime/build \
+            --target rime-ids-reverse ids_reverse_data_gen -j2
+
+      - name: Verify C++ and Python data hash
+        run: |
+          librime/plugins/ids-reverse/tests/compare_data_builder.sh \
+            librime/build/plugins/ids-reverse/ids_reverse_data_gen
+
   build:
+    needs: cpp-parity
     runs-on: ubuntu-latest
     timeout-minutes: 30
 

@@ -24,10 +24,15 @@ PYTHONHASHSEED=0 IDS_REVERSE_DATA_DIR="$TMP" \
   python3 "$ROOT/tools/generate_data_v6.py" >/dev/null
 "$TOOL" --source "$TMP" --output "$TMP/cpp_ids_data.bin" >/dev/null
 
-if ! cmp "$TMP/ids_data.bin" "$TMP/cpp_ids_data.bin"; then
+PY_SHA=$(sha256sum "$TMP/ids_data.bin" | cut -d' ' -f1)
+CPP_SHA=$(sha256sum "$TMP/cpp_ids_data.bin" | cut -d' ' -f1)
+
+if ! cmp "$TMP/ids_data.bin" "$TMP/cpp_ids_data.bin" || \
+   [ "$PY_SHA" != "$CPP_SHA" ]; then
   echo "C++ and Python generators differ" >&2
+  printf 'python %s\ncpp    %s\n' "$PY_SHA" "$CPP_SHA" >&2
   sha256sum "$TMP/ids_data.bin" "$TMP/cpp_ids_data.bin" >&2
   exit 1
 fi
 
-echo "generators match: $(sha256sum "$TMP/ids_data.bin" | cut -d' ' -f1)"
+echo "generators match: $PY_SHA"

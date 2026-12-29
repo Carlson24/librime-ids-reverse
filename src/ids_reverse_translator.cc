@@ -556,11 +556,12 @@ rime::an<rime::Translation> IdsReverseTranslator::QueryHybrid(
                              translation.get());
     }
   } else if (pending.empty() && !st.components.empty()) {
-    if (st.components.size() == 2 && st.components[1] == "=") {
+    if (st.components.size() == 2 && st.components[1] == "=" &&
+        Utf8Chars(st.components[0]).size() == 1) {
       const std::string& base = st.components[0];
       size_t pos = 0;
       uint32_t cp = DecodeNext(base, &pos);
-      if (cp && pos == base.size() && cp >= 0x80) {
+      if (cp && pos == base.size() && IsComponentCodePoint(cp)) {
         uint32_t base_id = store.IdOfCp(cp);
         BuildVariantCandidates(store, base_id, base, "\t", segment,
                                translation.get());

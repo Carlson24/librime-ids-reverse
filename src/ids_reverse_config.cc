@@ -66,6 +66,7 @@ void LoadOperators(Config* config, const std::string& ns, ReverseConfig* cfg) {
   read("plus", &ops.plus);
   read("minus", &ops.minus);
   read("exclude", &ops.exclude);
+  read("variant", &ops.variant);
 
   auto fix = [&](const char* key, std::string* value, const char* fallback) {
     if (!IsValidOperatorSymbol(*value)) {
@@ -79,6 +80,12 @@ void LoadOperators(Config* config, const std::string& ns, ReverseConfig* cfg) {
   fix("plus", &ops.plus, "+");
   fix("minus", &ops.minus, "-");
   fix("exclude", &ops.exclude, "!");
+  if (!ops.variant.empty() && !IsValidOperatorSymbol(ops.variant)) {
+    LOG(WARNING) << "ids_reverse: invalid operator/variant '" << ops.variant
+                 << "'; expecting one visible non-alphanumeric character or "
+                    "empty; using '='";
+    ops.variant = "=";
+  }
 
   auto reserved = [&](const std::string& symbol) {
     return symbol == "/" || symbol == cfg->search.prefix ||
@@ -90,7 +97,16 @@ void LoadOperators(Config* config, const std::string& ns, ReverseConfig* cfg) {
       reserved(ops.exclude)) {
     LOG(WARNING) << "ids_reverse: operator symbols conflict with each other or "
                     "reserved configuration; falling back to defaults (+ - !)";
-    ops = ComponentOperators{};
+    ops.plus = "+";
+    ops.minus = "-";
+    ops.exclude = "!";
+  }
+  if (!ops.variant.empty() &&
+      (ops.variant == ops.plus || ops.variant == ops.minus ||
+       ops.variant == ops.exclude || reserved(ops.variant))) {
+    LOG(WARNING) << "ids_reverse: operator/variant conflicts with other "
+                    "operators or reserved configuration; falling back to '='";
+    ops.variant = "=";
   }
   cfg->operators = ops;
 }
@@ -229,7 +245,6 @@ void LoadReverseConfig(const rime::Ticket& ticket,
   conf->GetString(ns + "/replace_key", &config->replace_key);
   conf->GetString(ns + "/replace_digit_modifier",
                   &config->replace_digit_modifier);
-  conf->GetString(ns + "/operator/variant", &config->operators.variant);
   conf->GetString(ns + "/ids_commit_key", &config->ids_commit_key);
   conf->GetInt(ns + "/max_results", &config->max_results);
 

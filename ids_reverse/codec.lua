@@ -272,13 +272,20 @@ local function create_codec_module(text, regex)
   --- 根据 Store 合法拼音集合与 algebra 规则列表构建 Codec。
   function M.build_codec(store, rule_formulas)
     local rules = {}
+    local algebra_valid = true
     for _, formula in ipairs(rule_formulas or {}) do
       local rule = regex.compile_rule(formula)
       if rule then
         rules[#rules + 1] = rule
       else
-        print("ids_reverse: unsupported spelling algebra rule: " .. formula)
+        text.log_error("ids_reverse: invalid spelling algebra rule: " .. formula)
+        algebra_valid = false
+        break
       end
+    end
+    -- 与 C++ rime::Projection::Load 一致：任一规则非法则整组回退为空规则。
+    if not algebra_valid then
+      rules = {}
     end
 
     local syllables = {}

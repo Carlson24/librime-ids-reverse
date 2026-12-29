@@ -302,8 +302,9 @@ a single character.
   `selector`; `ids_commit_key` commits the highlighted candidate's IDS structure.
   Parentheses are ignored. After deleting/shortening state it re-tags the last
   retained segment as a hybrid result segment and forces a recompose.
-  `select_notifier` temporarily disables `_auto_commit` and commits result
-  candidates itself.
+  O mode temporarily disables `_auto_commit` while active and restores it on
+  exit; `select_notifier` commits result candidates and updates component state
+  itself.
 - **Segmentor**: emits the prefix segment, confirmed component segments, and a
   pending `hanzi_component` segment; operators get confirmed segments.
 - **Translator**: segments carrying the shared `tag` are dispatched to

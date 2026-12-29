@@ -167,13 +167,14 @@ engine:
 
 - Lua 版会在首次检字时把约 15.7MB 的 `ids_data.bin` 读入内存；C++ 版使用
   `mmap` 惰性映射。桌面端正常使用无影响。
-- Lua 的 `select_notifier` 没有 `at_front`，因此 O 模式会临时关闭
-  `_auto_commit`，由 Lua 组件自己处理结果上屏和部件状态。
+- 两种实现的 O 模式都会在进入时临时关闭 `_auto_commit`，退出 O 模式时恢复，
+  并由组件自己处理结果上屏和部件状态。
 - 两个版本共用 `ids_reverse` 配置与 property 名称，但不要同时挂载两套组件。
 - 输入编码：C++ 版直接使用 librime 的 `Projection`；Lua 版内置了一小套
   Boost 正则子集，支持 `xlit` / `xform` / `erase` / `derive` / `fuzz` /
   `abbrev` / `reorder` 及常见语法（`^ $ . [] () | * + ? {n,m}`、`$1`）。
-  遇到不支持的规则会跳过并打印一次警告。
+  任一规则非法或不受支持时整组回退为无规则（带调全拼），与 C++ 的
+  `Projection::Load` 行为一致。
 
 ### 测试
 

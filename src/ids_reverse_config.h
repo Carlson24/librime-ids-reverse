@@ -81,6 +81,8 @@ constexpr char kVariantsProperty[] = "ids_reverse_variants";
 constexpr char kVariantsResultProperty[] = "ids_reverse_variants_result";
 // 混合检字结果段使用的内部标签（与可配置 tag 区分）。
 constexpr char kResultSegmentTag[] = "ids_reverse_result";
+// 进入 O 模式时保存 _auto_commit 状态的 property。
+constexpr char kSavedAutoCommitProperty[] = "ids_reverse_saved_auto_commit";
 
 bool StartsWith(const std::string& s, const std::string& prefix);
 bool EndsWith(const std::string& s, const std::string& suffix);

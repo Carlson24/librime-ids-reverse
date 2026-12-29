@@ -2064,8 +2064,10 @@ local function create_search_module(text, store_mod)
       elseif atom_score == nil then sc = top_score
       else sc = top_score > atom_score and top_score or atom_score end
       local blk_bonus = store:hot_block(id)
-      blk_bonus = blk_bonus == 0 and 30000000 or (blk_bonus == 1 and 15000000 or 0)
-      local primary_exact = sc ~= nil and sc >= 100000000 + blk_bonus
+      blk_bonus = blk_bonus == 0 and text.EXACT_BLOCK0_BONUS
+                  or (blk_bonus == 1 and text.EXACT_BLOCK1_BONUS or 0)
+      local primary_exact = sc ~= nil
+          and sc >= text.EXACT_BASE + blk_bonus
       if not primary_exact
          and ((alt_exact_ids and alt_exact_ids[id])
               or sc == nil or sc < 20000000) then
@@ -2084,7 +2086,7 @@ local function create_search_module(text, store_mod)
           elseif aa == nil then asc = at
           else asc = at > aa and at or aa end
           if asc ~= nil then
-            if asc >= 100000000 + blk_bonus then
+            if asc >= text.EXACT_BASE + blk_bonus then
               asc = asc - EXACT_ALT_PENALTY
             end
             if sc == nil or asc > sc then sc = asc end
@@ -2664,7 +2666,8 @@ local function create_search_module(text, store_mod)
       return results
     end
     local cache_key = table.concat(components, "\1") .. ":"
-                      .. max_results .. disabled_cache_key(disabled_blocks)
+                      .. max_results .. ":" .. tostring(store)
+                      .. disabled_cache_key(disabled_blocks)
     local hit = cache_get(hybrid_cache, cache_key)
     if hit then return hit end
     local current, excludes, pure_sub, has_sub =

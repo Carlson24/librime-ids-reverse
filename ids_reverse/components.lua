@@ -785,9 +785,7 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
         variant_result_stage = true
       elseif pending == "" and #st.components > 0 then
         local last = st.components[#st.components]
-        local base = (last:sub(1, 1) == "-" or last:sub(1, 1) == "+"
-                      or last:sub(1, 1) == "!") and last:sub(2) or last
-        variant_result_stage = base == variant_result
+        variant_result_stage = last == variant_result
       end
     end
 
