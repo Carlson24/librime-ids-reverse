@@ -1209,15 +1209,20 @@ def main():
                 clean_seq = STROKE_DATA[ch]['name']
             else:
                 entry = PINYIN_READINGS.get(ch)
-                py_display = entry['tone'][0] if entry and entry['tone'] else ""
-                if py_display == ch or not py_display:
+                if entry and entry['tone']:
+                    py_display = " ".join(r for r in entry['tone'] if r and r != ch)
+                else:
+                    py_display = ""
+                if not py_display:
                     # Fallback to canonical char's pinyin for Kangxi / Compatibility / Radicals
                     canon_ch = resolve_unified_char(ord(ch), ch)
                     if canon_ch:
                         centry = PINYIN_READINGS.get(canon_ch)
-                        candidate = (centry['tone'][0]
-                                     if centry and centry['tone'] else "")
-                        py_display = candidate if candidate != canon_ch else ""
+                        if centry and centry['tone']:
+                            py_display = " ".join(
+                                r for r in centry['tone'] if r and r != canon_ch)
+                        else:
+                            py_display = ""
                     else:
                         py_display = ""
                 clean_seq = re.sub(r'\{([^{}]+)\}', r'\1', seq)
@@ -1371,9 +1376,10 @@ def main():
             rec = meta_by_cp.get(cp)
             py_display = rec[4] if rec else ''
             if py_display:
-                py = numbered_tone_from_display(py_display)
-                if is_toned_pinyin(py):
-                    readings.add(py)
+                for token in py_display.split():
+                    py = numbered_tone_from_display(token)
+                    if is_toned_pinyin(py):
+                        readings.add(py)
         if not readings:
             canon_ch = resolve_unified_char(cp, ch)
             if canon_ch and canon_ch != ch:

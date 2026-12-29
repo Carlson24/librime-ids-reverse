@@ -797,4 +797,15 @@ ok(old_store == nil and tostring(old_err):find("old IDS data", 1, true) ~= nil,
    "拒绝旧版 IDS5 v5 数据文件")
 end
 
+-- 多音字注释保留全部读音（按常用度空格分隔）。
+do
+  local ye_id = store:id_of_cp(utf8.codepoint("叶"))
+  local ye_py = store:cold(ye_id)
+  ok(ye_py == "yè xié", "叶 读音保留全部并按常用度排序 (yè xié)")
+  local zhong_id = store:id_of_cp(utf8.codepoint("重"))
+  local zhong_py = store:cold(zhong_id)
+  ok(zhong_py == "zhòng chóng tóng",
+     "重 读音保留全部并按常用度排序 (zhòng chóng tóng)")
+end
+
 print(string.format("全部通过：%d 项", passed))
