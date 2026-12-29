@@ -855,8 +855,10 @@ std::set<std::string> Builder::CharReadings(const std::string& ch,
     auto rec = meta_by_cp_.find(cp);
     if (rec != meta_by_cp_.end()) {
       const auto& py_display = meta_records_[rec->second].py;
-      if (!py_display.empty()) {
-        std::string py = NumberedTone(py_display);
+      for (const auto& token : Split(py_display, ' ')) {
+        if (token.empty())
+          continue;
+        std::string py = NumberedTone(token);
         if (IsTonedPinyin(py))
           readings.insert(py);
       }
@@ -1302,16 +1304,24 @@ void Builder::BuildMeta() {
       py = stroke->second.py_display;
       clean = stroke->second.name;
     } else {
+      auto join_readings = [](const std::vector<std::string>& tones,
+                              const std::string& self) {
+        std::vector<std::string> filtered;
+        for (const auto& tone : tones) {
+          if (!tone.empty() && tone != self)
+            filtered.push_back(tone);
+        }
+        return Join(filtered, " ");
+      };
       auto entry = pinyin_.find(ch);
       if (entry != pinyin_.end() && !entry->second.tone.empty())
-        py = entry->second.tone[0];
-      if (py.empty() || py == ch) {
+        py = join_readings(entry->second.tone, ch);
+      if (py.empty()) {
         std::string canon = ResolveUnified(FirstCp(ch));
         if (!canon.empty()) {
           auto centry = pinyin_.find(canon);
-          if (centry != pinyin_.end() && !centry->second.tone.empty() &&
-              centry->second.tone[0] != canon)
-            py = centry->second.tone[0];
+          if (centry != pinyin_.end() && !centry->second.tone.empty())
+            py = join_readings(centry->second.tone, canon);
           else
             py.clear();
         } else {
