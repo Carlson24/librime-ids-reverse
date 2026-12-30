@@ -288,6 +288,11 @@ bool ApplyVariantUi(RimeSessionId session_id,
       std::string expression;
       for (const auto& code : st.codes)
         expression += code;
+      const std::string& trigger = req.config.variant_trigger;
+      if (!st.pending.empty() &&
+          (trigger.empty() || !EndsWith(st.pending, trigger))) {
+        expression += st.pending;
+      }
       expression += glyph;
       ctx->Clear();
       ctx->set_property(kVariantsProperty, "");

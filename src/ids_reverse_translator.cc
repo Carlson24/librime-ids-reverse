@@ -590,7 +590,7 @@ rime::an<rime::Translation> IdsReverseTranslator::QueryHybrid(
         config_.disabled_blocks_enabled ? &config_.disabled_blocks : nullptr);
     if (results.empty())
       return nullptr;
-    return BuildSearchCandidates(std::move(results), "\t", segment.start,
+    return BuildSearchCandidates(std::move(results), pending, segment.start,
                                  segment.end);
   }
 

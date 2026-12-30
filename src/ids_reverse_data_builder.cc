@@ -978,14 +978,16 @@ bool Builder::ParseBabelstone() {
         all_trees.push_back(subs);
     }
     auto tree_it = char_tree_.find(ch);
-    const size_t prim_len = tree_it == char_tree_.end() ? 0 : tree_it->second.size();
+    const size_t prim_len =
+        tree_it == char_tree_.end() ? 0 : tree_it->second.size();
     for (size_t i = 2; i < parts.size(); ++i) {
       const std::string& alt_raw = parts[i];
       if (alt_raw == selected || alt_raw.find("？") != std::string::npos ||
           alt_raw.find("㇯") != std::string::npos) {
         continue;
       }
-      std::vector<std::string> alt_subs = extract_subs(clean_babelstone(alt_raw));
+      std::vector<std::string> alt_subs =
+          extract_subs(clean_babelstone(alt_raw));
       if (alt_subs.empty() || (alt_subs.size() == 1 && prim_len >= 2))
         continue;
       if (seen_sigs.insert(alt_subs).second)

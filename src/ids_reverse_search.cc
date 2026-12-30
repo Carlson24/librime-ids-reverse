@@ -2813,15 +2813,31 @@ std::vector<hash_set<uint16_t>> CollectStrictTokenSets(
     const std::vector<std::string>& components) {
   // 偏旁/难打部件严格过滤（⻗ 在 IDS 源中出现 0 次，故不包含）。
   static const std::vector<std::vector<const char*>> kStrictGroups = {
-      {"氵", "⺡", "氺"}, {"灬", "⺣"},       {"亻", "𠆢", "⺅"},
-      {"扌", "龵"},       {"忄", "⺖", "⺗"}, {"艹", "⺾", "⻀"},
-      {"礻", "⺬", "⺭"}, {"衤", "𧘇"},       {"钅", "釒", "⻐"},
-      {"饣", "飠", "⻠", "𩙿"},                {"纟", "糹", "⺰"},
-      {"犭"},             {"辶", "⻌", "⻍"}, {"阝", "⻖", "⻏"},
-      {"攵", "⺙"},       {"耂", "⺹"},       {"⻊", "𧾷"},
-      {"罒", "网", "⺱", "⺲"},                {"⺮", "𥫗"},
-      {"刂", "⺈", "⺉"}, {"⺶", "⺷", "𦍌"}, {"讠", "訁"},
-      {"牜", "⺧"},       {"𰁜"},             {"曰"},
+      {"氵", "⺡", "氺"},
+      {"灬", "⺣"},
+      {"亻", "𠆢", "⺅"},
+      {"扌", "龵"},
+      {"忄", "⺖", "⺗"},
+      {"艹", "⺾", "⻀"},
+      {"礻", "⺬", "⺭"},
+      {"衤", "𧘇"},
+      {"钅", "釒", "⻐"},
+      {"饣", "飠", "⻠", "𩙿"},
+      {"纟", "糹", "⺰"},
+      {"犭"},
+      {"辶", "⻌", "⻍"},
+      {"阝", "⻖", "⻏"},
+      {"攵", "⺙"},
+      {"耂", "⺹"},
+      {"⻊", "𧾷"},
+      {"罒", "网", "⺱", "⺲"},
+      {"⺮", "𥫗"},
+      {"刂", "⺈", "⺉"},
+      {"⺶", "⺷", "𦍌"},
+      {"讠", "訁"},
+      {"牜", "⺧"},
+      {"𰁜"},
+      {"曰"},
   };
   std::vector<hash_set<uint16_t>> sets;
   for (const auto& comp : components) {
@@ -2958,14 +2974,14 @@ std::vector<uint32_t> SearchHybrid(IdsStore& store,
     if (leaf_n == n)
       return true;
     bool exact = false;
-    store.ForEachAltTree(id, [&](const uint16_t*, uint16_t ln, const uint16_t*,
-                                 uint16_t) {
-      if (ln == n) {
-        exact = true;
-        return false;
-      }
-      return true;
-    });
+    store.ForEachAltTree(
+        id, [&](const uint16_t*, uint16_t ln, const uint16_t*, uint16_t) {
+          if (ln == n) {
+            exact = true;
+            return false;
+          }
+          return true;
+        });
     return exact;
   };
   std::vector<uint32_t> merged;
@@ -3009,14 +3025,14 @@ std::vector<uint32_t> SearchHybrid(IdsStore& store,
       if (atom_n == n)
         return true;
       bool exact = false;
-      store.ForEachAltTree(id, [&](const uint16_t*, uint16_t ln,
-                                   const uint16_t*, uint16_t) {
-        if (ln == n) {
-          exact = true;
-          return false;
-        }
-        return true;
-      });
+      store.ForEachAltTree(
+          id, [&](const uint16_t*, uint16_t ln, const uint16_t*, uint16_t) {
+            if (ln == n) {
+              exact = true;
+              return false;
+            }
+            return true;
+          });
       return exact;
     };
     const size_t extra_limit = std::min<size_t>(max_results, 60);

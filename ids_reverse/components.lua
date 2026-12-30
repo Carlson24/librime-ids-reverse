@@ -801,7 +801,7 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
       end
       local cand = Candidate("ids_reverse", segment.start, segment._end,
                              variant_result, comment)
-      cand.preedit = "\226\128\139"
+      cand.preedit = pending == "" and "\t" or pending
       cand.quality = 100.0
       yield(cand)
       return
@@ -855,7 +855,7 @@ local function create_components_module(text, store_mod, codec_mod, search_mod, 
                                     env.config.disabled_blocks_enabled
                                       and env.config.disabled_blocks or nil)
       emit_candidates_from_ids(store, results, segment.start, segment._end,
-                               "\t", env.config, ctx)
+                               pending, env.config, ctx)
     end
   end
 
